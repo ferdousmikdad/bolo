@@ -1,9 +1,11 @@
 //! Bolo on the Mac.
 
 mod bubble;
+mod launch;
 mod menu;
 #[cfg(debug_assertions)]
 pub mod try_out;
+mod window;
 mod write;
 
 use std::{
@@ -15,7 +17,11 @@ use std::{
 };
 
 use block2::RcBlock;
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+use objc2::{
+    MainThreadMarker,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventType,
     NSRunningApplication, NSWorkspace,
@@ -121,6 +127,7 @@ struct Mac {
     monitor: Option<Retained<AnyObject>>,
     bubble: bubble::Bubble,
     menu: menu::Menu,
+    window: window::Window,
     writer: write::Writer,
     /// The program that the words go to, from the first word on.
     front: Option<i32>,
@@ -287,53 +294,94 @@ fn front() -> Option<i32> {
     Some(app.processIdentifier())
 }
 
-/// Another Bolo runs already.
-fn is_second() -> bool {
+/// This one takes the place of a Bolo that runs from another folder, as an
+/// older one does after an update.
+fn end_others() {
     let Some(id) = NSBundle::mainBundle().bundleIdentifier() else {
-        return false;
+        return;
     };
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).count() > 1
+    let ours = std::process::id() as i32;
+    let others = || {
+        let all = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        all.iter()
+            .filter(|one| one.processIdentifier() != ours)
+            .collect::<Vec<_>>()
+    };
+    for one in others() {
+        one.terminate();
+    }
+    for _ in 0..30 {
+        if others().is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for one in others() {
+        one.forceTerminate();
+    }
 }
 
 pub fn run() {
     let mtm = MainThreadMarker::new().expect("main runs on the first thread");
-    if is_second() {
-        return;
-    }
+    end_others();
     let application = NSApplication::sharedApplication(mtm);
     // No icon in the Dock.
     application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let start = launch::Start::new(mtm);
+    application.setDelegate(Some(ProtocolObject::from_ref(&*start)));
+    application.run();
+}
+
+/// Only once macOS is done with starting us: an icon made before that is
+/// never shown.
+fn launched(mtm: MainThreadMarker) {
     let settings = Settings::read(&settings_file());
     let first = !settings.known;
     let (jobs, now) = worker::start(places());
+    let menu = menu::Menu::new(mtm);
+    let window = window::Window::new(mtm, menu.target());
     let mut mac = Mac {
         app: App::new(settings, jobs, now),
         start: Instant::now(),
         timer: None,
         monitor: None,
         bubble: bubble::Bubble::new(mtm),
-        menu: menu::Menu::new(mtm),
+        menu,
+        window,
         writer: write::Writer::new(),
         front: None,
     };
-    if first && menu::installed() {
+    if menu::installed() && (first || menu::starts_with_computer()) {
+        // Also after an update, as its place may be new.
         menu::start_with_computer(true);
+    }
+    if first && menu::installed() {
         mac.app.settings.known = true;
         mac.save();
     }
+    mac.menu.look(mac.app.settings.on);
     menu::ask_microphone();
+    let quiet = std::env::args().any(|word| word == "--quiet");
     let seen = mac.watch();
-    if seen {
+    if !seen {
+        write::ask();
+    }
+    if !quiet {
+        mac.window.open(&mac.app);
+    } else if seen {
         hello(&mut mac);
     } else {
-        write::ask();
         mac.note(CONTROL);
     }
     MAC.with(|all| *all.borrow_mut() = Some(mac));
     if !seen {
         wait_for_permission();
     }
-    application.run();
+}
+
+/// The user opened Bolo while it runs.
+fn opened_again() {
+    with(|mac| mac.window.open(&mac.app));
 }
 
 fn hello(mac: &mut Mac) {
@@ -361,6 +409,14 @@ pub fn pictures(folder: &Path) {
         bubble.draw(&crate::app::Shown { words, level });
         let _ = std::fs::write(folder.join(format!("{name}.png")), bubble.picture());
     }
+    let menu = menu::Menu::new(mtm);
+    let window = window::Window::new(mtm, menu.target());
+    let (jobs, now) = worker::start(places());
+    window.fill(&App::new(Settings::default(), jobs, now));
+    let _ = std::fs::write(
+        folder.join("window.png"),
+        bubble::picture_of(&window.view()),
+    );
 }
 
 pub fn shortcut_name(name: &str) -> &'static str {
@@ -377,6 +433,7 @@ fn wait_for_permission() {
             let seen = mac.watch();
             if seen {
                 hello(mac);
+                mac.window.refresh(&mac.app);
             }
             seen
         });

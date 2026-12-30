@@ -3,6 +3,8 @@
 Hold a key and speak Bangla: it is written where your cursor is, while you speak. For Mac and Windows. No internet, no account.
 
 - **Mac:** hold Control + Option. **Windows:** hold Ctrl + Win. The icon's menu has other keys, the microphone, "Copy last words" and "Start with the computer".
+- No icon on the Mac? System Settings, Menu Bar has a switch for each app.
+- No icon to see? Open Bolo again: the Mac shows its small window, Windows its menu, with everything and Quit.
 - Press any other key while speaking, and nothing more is written.
 - The microphone is open only while the key is held. The sound and the words are never kept in a file; the last words stay in memory for "Copy last words".
 - It does not listen while a password is typed.

@@ -25,9 +25,10 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-            GetMessageW, KillTimer, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-            SetTimer, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
+            ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow,
+            DispatchMessageW, FindWindowW, GetForegroundWindow, GetMessageW, KillTimer, MSG,
+            PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
+            TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
             WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
         },
     },
@@ -51,6 +52,8 @@ const KEYS: u32 = WM_APP + 1;
 const OTHER: u32 = WM_APP + 2;
 /// From the icon near the clock.
 const ICON: u32 = WM_APP + 3;
+/// The user opened Bolo while it runs.
+const OPEN: u32 = WM_APP + 4;
 const FRAME: usize = 1;
 
 pub struct Library(HMODULE);
@@ -237,6 +240,7 @@ unsafe extern "system" fn message(window: HWND, kind: u32, w: WPARAM, l: LPARAM)
         ICON if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU) => {
             menu::open(window);
         }
+        OPEN => menu::open(window),
         WM_CLOSE => {
             // SAFETY: our own window.
             unsafe { DestroyWindow(window) };
@@ -262,6 +266,10 @@ pub fn run() {
     let window = unsafe {
         CreateMutexW(null(), 0, wide("Local\\Bolo").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // It runs, but its icon may be hidden: show its menu.
+            let window = FindWindowW(wide("BoloWindow").as_ptr(), null());
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(window, OPEN, 0, 0);
             return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

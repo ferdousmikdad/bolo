@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf, process::Command};
 
 use block2::RcBlock;
 use objc2::{
-    MainThreadMarker, MainThreadOnly, class, define_class, msg_send,
+    MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
@@ -40,11 +40,12 @@ define_class!(
 
     impl Target {
         #[unsafe(method(turn:))]
-        fn turn(&self, _: &NSMenuItem) {
+        fn turn(&self, _: &AnyObject) {
             with(|mac| {
                 mac.app.settings.on = !mac.app.settings.on;
                 mac.save();
                 mac.menu.look(mac.app.settings.on);
+                mac.window.refresh(&mac.app);
             });
         }
 
@@ -54,6 +55,7 @@ define_class!(
             with(|mac| {
                 mac.app.settings.shortcut = name;
                 mac.save();
+                mac.window.refresh(&mac.app);
             });
         }
 
@@ -63,11 +65,12 @@ define_class!(
             with(|mac| {
                 mac.app.settings.microphone = name;
                 mac.save();
+                mac.window.refresh(&mac.app);
             });
         }
 
         #[unsafe(method(copyLast:))]
-        fn copy_last(&self, _: &NSMenuItem) {
+        fn copy_last(&self, _: &AnyObject) {
             with(|mac| {
                 let board = NSPasteboard::generalPasteboard();
                 board.clearContents();
@@ -78,27 +81,62 @@ define_class!(
         }
 
         #[unsafe(method(start:))]
-        fn start(&self, _: &NSMenuItem) {
+        fn start(&self, _: &AnyObject) {
             start_with_computer(!starts_with_computer());
+            with(|mac| mac.window.refresh(&mac.app));
+        }
+
+        #[unsafe(method(open:))]
+        fn open(&self, _: &AnyObject) {
+            with(|mac| mac.window.open(&mac.app));
+        }
+
+        #[unsafe(method(allowNext:))]
+        fn allow_next(&self, _: &AnyObject) {
+            if let Some((_, page)) = missing() {
+                allow(page);
+            }
         }
 
         #[unsafe(method(allow:))]
         fn allow(&self, item: &NSMenuItem) {
-            let page = word(item);
-            if page == "Privacy_Accessibility" {
-                write::ask();
-            }
-            let _ = Command::new("/usr/bin/open")
-                .arg(format!("x-apple.systempreferences:com.apple.preference.security?{page}"))
-                .status();
+            allow(&word(item));
         }
 
         #[unsafe(method(quit:))]
-        fn quit(&self, _: &NSMenuItem) {
+        fn quit(&self, _: &AnyObject) {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
         }
     }
 );
+
+/// What is not allowed yet, and its page in System Settings.
+pub fn missing() -> Option<(&'static str, &'static str)> {
+    if !write::allowed() {
+        Some((
+            "Not allowed to write yet (Accessibility).",
+            "Privacy_Accessibility",
+        ))
+    } else if microphone_refused() {
+        Some((
+            "Not allowed to hear yet (Microphone).",
+            "Privacy_Microphone",
+        ))
+    } else {
+        None
+    }
+}
+
+fn allow(page: &str) {
+    if page == "Privacy_Accessibility" {
+        write::ask();
+    }
+    let _ = Command::new("/usr/bin/open")
+        .arg(format!(
+            "x-apple.systempreferences:com.apple.preference.security?{page}"
+        ))
+        .status();
+}
 
 /// What the item stands for.
 fn word(item: &NSMenuItem) -> String {
@@ -111,7 +149,7 @@ fn word(item: &NSMenuItem) -> String {
 pub struct Menu {
     item: Retained<NSStatusItem>,
     /// The menu asks it, and macOS does not keep it.
-    _target: Retained<Target>,
+    target: Retained<Target>,
     pictures: [Option<Retained<NSImage>>; 2],
     hears: bool,
 }
@@ -136,12 +174,17 @@ impl Menu {
         });
         let this = Self {
             item,
-            _target: target,
+            target,
             pictures,
             hears: false,
         };
         this.draw(mtm);
         this
+    }
+
+    pub fn target(&self) -> Retained<AnyObject> {
+        let object: &AnyObject = &self.target;
+        object.retain()
     }
 
     fn draw(&self, mtm: MainThreadMarker) {
@@ -158,13 +201,13 @@ impl Menu {
     pub fn hears(&mut self, hears: bool) {
         if self.hears != hears {
             self.hears = hears;
-            self.draw(self._target.mtm());
+            self.draw(self.target.mtm());
         }
     }
 
     /// Pale while it is off.
-    fn look(&self, on: bool) {
-        if let Some(button) = self.item.button(self._target.mtm()) {
+    pub fn look(&self, on: bool) {
+        if let Some(button) = self.item.button(self.target.mtm()) {
             button.setAppearsDisabled(!on);
         }
     }
@@ -197,6 +240,7 @@ fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
     let keys = shortcut_name(&settings.shortcut);
     add(menu, &format!("Hold {keys} and speak"), None, "", false);
     line(menu);
+    add(menu, "Open Bolo…", Some(sel!(open:)), "", false);
     let mut missing = false;
     for (title, page, lacks) in [
         (
@@ -301,7 +345,7 @@ pub fn start_with_computer(on: bool) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>{AGENT}</string>
-<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{path}</string></array>
+<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{path}</string><string>--args</string><string>--quiet</string></array>
 <key>RunAtLoad</key><true/>
 </dict></plist>
 "#

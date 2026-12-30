@@ -167,24 +167,20 @@ impl Bubble {
     /// A picture of it, to look at while building.
     #[cfg(debug_assertions)]
     pub fn picture(&self) -> Vec<u8> {
-        use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
-        use objc2_foundation::NSDictionary;
-        let area = self.back.bounds();
-        let picture: Retained<NSBitmapImageRep> = self
-            .back
-            .bitmapImageRepForCachingDisplayInRect(area)
-            .unwrap();
-        self.back
-            .cacheDisplayInRect_toBitmapImageRep(area, &picture);
-        // SAFETY: no properties are given.
-        unsafe {
-            picture
-                .representationUsingType_properties(
-                    NSBitmapImageFileType::PNG,
-                    &NSDictionary::new(),
-                )
-                .unwrap()
-                .to_vec()
-        }
+        picture_of(&self.back)
     }
+}
+
+#[cfg(debug_assertions)]
+pub fn picture_of(view: &objc2_app_kit::NSView) -> Vec<u8> {
+    use objc2_app_kit::NSBitmapImageFileType;
+    use objc2_foundation::NSDictionary;
+    let area = view.bounds();
+    let picture = view.bitmapImageRepForCachingDisplayInRect(area).unwrap();
+    view.cacheDisplayInRect_toBitmapImageRep(area, &picture);
+    // SAFETY: no properties are given.
+    let made = unsafe {
+        picture.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    };
+    made.unwrap().to_vec()
 }
