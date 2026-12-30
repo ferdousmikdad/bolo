@@ -148,7 +148,9 @@ impl Voice {
                 t_one_ctc: empty,
                 kaldi: empty,
             },
-            decoding_method: c"modified_beam_search".as_ptr(),
+            // This way only adds words and never changes one: what is written
+            // while the user speaks can stay.
+            decoding_method: c"greedy_search".as_ptr(),
             max_active_paths: 4,
             enable_endpoint: 0,
             rules: [0.0; 3],
@@ -283,13 +285,17 @@ mod tests {
         {
             let (sound, rate) = wav::read(&root().join("tests/sound").join(file)).unwrap();
             let mut listen = engine.listen();
-            let mut live = 0;
+            let (mut live, mut before) = (0, String::new());
             for piece in sound.chunks(480) {
                 listen.hear(piece, rate);
-                live = live.max(listen.words().chars().count());
+                let words = listen.words();
+                assert!(words.starts_with(&before), "{before} became {words}");
+                live = live.max(words.chars().count());
+                before = words;
             }
             let words = listen.end(rate);
             println!("{words}");
+            assert!(words.starts_with(&before), "{before} became {words}");
             // The model may write য় in one sign or two.
             let plain = |text: &str| text.replace("\u{9af}\u{9bc}", "\u{9df}");
             assert!(plain(&words).contains(&plain(has)), "{words}");

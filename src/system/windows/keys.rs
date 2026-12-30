@@ -5,7 +5,7 @@
 use std::{
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering},
         mpsc::sync_channel,
     },
     thread,
@@ -16,8 +16,8 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RCONTROL,
-            VK_RWIN, VK_SHIFT,
+            GetAsyncKeyState, VIRTUAL_KEY, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RWIN,
+            VK_SHIFT,
         },
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
@@ -28,17 +28,34 @@ use windows_sys::Win32::{
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
+/// The keys a shortcut may have.
+const OURS: [VIRTUAL_KEY; 4] = [VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN];
+/// Which of them the hand holds, one bit each.
+static HAND: AtomicU8 = AtomicU8::new(0);
+/// Windows was told that they are let go, while the hand still holds them.
+static LIFTED: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: Windows gives this for this kind of watcher.
         let key = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         if key.flags & LLKHF_INJECTED == 0 {
-            let ours = [VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN]
-                .iter()
-                .any(|one| u32::from(*one) == key.vkCode);
-            let what = if ours {
+            let goes_down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let ours = OURS.iter().position(|one| u32::from(*one) == key.vkCode);
+            let what = if let Some(place) = ours {
+                let bit = 1 << place;
+                if goes_down {
+                    let before = HAND.fetch_or(bit, Ordering::Relaxed);
+                    if before & bit != 0 && LIFTED.load(Ordering::Relaxed) {
+                        // A held key says so again and again: that would
+                        // press it anew.
+                        return 1;
+                    }
+                } else {
+                    HAND.fetch_and(!bit, Ordering::Relaxed);
+                }
                 Some(super::KEYS)
-            } else if matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            } else if goes_down {
                 Some(super::OTHER)
             } else {
                 None
@@ -75,21 +92,43 @@ pub fn down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.into()) < 0 }
 }
 
+/// Which of our keys the hand holds. Until they are lifted Windows is asked,
+/// as a letting go can be missed while the screen is locked.
+fn holds() -> [bool; 4] {
+    if LIFTED.load(Ordering::Relaxed) {
+        let hand = HAND.load(Ordering::Relaxed);
+        [0, 1, 2, 3].map(|place| hand & (1 << place) != 0)
+    } else {
+        OURS.map(down)
+    }
+}
+
+/// From now on what is written is not made into shortcuts, though the hand
+/// still holds the keys. It ends when they are all let go.
+pub fn lift() {
+    let held: Vec<_> = OURS.into_iter().filter(|key| down(*key)).collect();
+    let bits = OURS
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| held.contains(key))
+        .fold(0, |all, (place, _)| all | 1 << place);
+    HAND.store(bits, Ordering::Relaxed);
+    LIFTED.store(true, Ordering::Relaxed);
+    super::write::let_go(&held);
+}
+
 /// Whether the keys of the shortcut are down, and no other such key.
 pub fn shortcut_down(name: &str) -> bool {
-    let win = down(VK_LWIN) || down(VK_RWIN);
+    let [left, right, left_win, right_win] = holds();
+    let win = left_win || right_win;
+    if !(left || right || win) {
+        LIFTED.store(false, Ordering::Relaxed);
+    }
     if down(VK_SHIFT) || down(VK_MENU) {
         return false;
     }
     match name {
-        "right-ctrl" => down(VK_RCONTROL) && !down(VK_LCONTROL) && !win,
-        _ => down(VK_CONTROL) && win,
+        "right-ctrl" => right && !left && !win,
+        _ => (left || right) && win,
     }
-}
-
-/// Whether any key is held that would make shortcuts of written letters.
-pub fn any_held() -> bool {
-    [VK_CONTROL, VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT]
-        .into_iter()
-        .any(down)
 }

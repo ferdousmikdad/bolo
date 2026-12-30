@@ -27,6 +27,8 @@ fn main() {
         }
         #[cfg(all(debug_assertions, target_os = "macos"))]
         ["--pictures", folder] => system::pictures(Path::new(folder)),
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        ["--try-writing"] => system::try_out::run(),
         _ => system::run(),
     }
 }

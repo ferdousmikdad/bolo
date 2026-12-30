@@ -1,6 +1,6 @@
 [package]
 name = "bolo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Hold a key, speak Bangla, and it is written where your cursor is"
 license = "MIT"

@@ -1,5 +1,5 @@
-//! What happens when, the same on every system: hold the key, speak, let go,
-//! and the words are written.
+//! What happens when, the same on every system: hold the key and speak, and
+//! the words are written while they are said.
 
 use std::{sync::mpsc::Sender, time::Duration};
 
@@ -37,21 +37,14 @@ pub struct Shown {
     pub level: Option<f32>,
 }
 
-/// What the system has to do now.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Do {
-    /// Write this where the cursor is.
-    Write(String),
-    /// Remember which window is in front: the words belong there.
-    Here,
-}
-
 pub struct App {
     pub settings: Settings,
     stage: Stage,
     jobs: Sender<Job>,
     now: Now,
     count: u64,
+    /// What of this time's words was given out to be written.
+    written: String,
     note: Option<(String, Duration)>,
     /// The last words, until Bolo ends. Never in a file.
     pub last: String,
@@ -65,6 +58,7 @@ impl App {
             jobs,
             now,
             count: 0,
+            written: String::new(),
             note: None,
             last: String::new(),
         }
@@ -75,30 +69,36 @@ impl App {
     }
 
     /// Whether the keys of the shortcut are down, and nothing else with them.
-    pub fn keys(&mut self, down: bool, now: Duration) -> Option<Do> {
+    pub fn keys(&mut self, down: bool, now: Duration) {
         match (self.stage, down) {
             (Stage::Quiet, true) if self.settings.on => self.stage = Stage::Down(now),
             (Stage::Down(_) | Stage::Spoiled, false) => self.stage = Stage::Quiet,
             (Stage::Hearing, false) => {
                 self.stage = Stage::Ending(now);
                 let _ = self.jobs.send(Job::End);
-                return Some(Do::Here);
             }
             _ => {}
         }
-        None
     }
 
     /// Another key: it was a shortcut, or the user wants to stop.
     pub fn other_key(&mut self) {
         match self.stage {
             Stage::Down(_) => self.stage = Stage::Spoiled,
-            Stage::Hearing => {
-                let _ = self.jobs.send(Job::Cancel);
-                self.stage = Stage::Spoiled;
-            }
+            Stage::Hearing => self.stop(),
             _ => {}
         }
+    }
+
+    /// Nothing more is written this time. What is there stays, and all that
+    /// was heard can be copied.
+    pub fn stop(&mut self) {
+        let words = self.heard().words;
+        if !words.is_empty() {
+            self.last = words;
+        }
+        let _ = self.jobs.send(Job::Cancel);
+        self.stage = Stage::Spoiled;
     }
 
     /// Whether it has to be called again soon.
@@ -107,12 +107,12 @@ impl App {
     }
 
     /// Some times a second while it is busy. `ready`: why it may not hear
-    /// now, asked only when it would begin.
+    /// now, asked only when it would begin. Gives what is to be written now.
     pub fn tick(
         &mut self,
         now: Duration,
         ready: impl FnOnce() -> Result<(), String>,
-    ) -> Option<Do> {
+    ) -> Option<String> {
         if self.note.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.note = None;
         }
@@ -125,26 +125,32 @@ impl App {
                 }
                 self.note = None;
                 self.count += 1;
+                self.written.clear();
                 self.stage = Stage::Hearing;
                 let microphone = self.settings.microphone.clone();
                 let _ = self.jobs.send(Job::Begin(self.count, microphone));
             }
             Stage::Hearing => {
+                let heard = self.heard();
                 // A microphone that failed, or the longest time.
-                if let Some(done) = self.heard().done {
+                if let Some(done) = heard.done {
                     self.stage = Stage::Spoiled;
-                    return self.finish(done, now).into_iter().next();
+                    return self.finish(done, now);
                 }
+                return self.new_words(&heard.words);
             }
             Stage::Ending(since) => {
-                if let Some(done) = self.heard().done {
+                let heard = self.heard();
+                if let Some(done) = heard.done {
                     self.stage = Stage::Quiet;
                     return self.finish(done, now);
                 }
                 if now.saturating_sub(since) > LATE {
                     self.stage = Stage::Quiet;
                     self.note("That took too long. Try again.", now);
+                    return None;
                 }
+                return self.new_words(&heard.words);
             }
             _ => {}
         }
@@ -160,16 +166,24 @@ impl App {
         }
     }
 
-    fn finish(&mut self, done: Result<String, String>, now: Duration) -> Option<Do> {
+    /// What came to the words since the last time.
+    fn new_words(&mut self, words: &str) -> Option<String> {
+        let new = words.strip_prefix(&self.written)?.to_owned();
+        self.written.push_str(&new);
+        (!new.is_empty()).then_some(new)
+    }
+
+    fn finish(&mut self, done: Result<String, String>, now: Duration) -> Option<String> {
         match done {
             Ok(words) if words.is_empty() => {
                 self.note("I heard no words.", now);
                 None
             }
             Ok(words) => {
-                self.last.clone_from(&words);
+                let rest = self.new_words(&words).unwrap_or_default();
+                self.last = words;
                 // A space, so the next words do not stick to these.
-                Some(Do::Write(words + " "))
+                Some(rest + " ")
             }
             Err(why) => {
                 self.note(&why, now);
@@ -179,14 +193,14 @@ impl App {
     }
 
     pub fn shown(&self) -> Option<Shown> {
-        const MOST: usize = 70;
         let hears = matches!(self.stage, Stage::Hearing | Stage::Ending(_));
         if hears {
             let heard = self.heard();
+            // Then the words stand in the text field, and only the bars stay.
             let words = if heard.words.is_empty() {
                 "Speak…".into()
             } else {
-                end_of(&heard.words, MOST)
+                String::new()
             };
             return Some(Shown {
                 words,
@@ -202,17 +216,6 @@ impl App {
     pub fn hears(&self) -> bool {
         self.stage == Stage::Hearing
     }
-}
-
-/// The last words of a long text, cut between two words.
-fn end_of(words: &str, most: usize) -> String {
-    let count = words.chars().count();
-    if count <= most {
-        return words.into();
-    }
-    let tail: String = words.chars().skip(count - most).collect();
-    let whole = tail.split_once(' ').map_or(tail.as_str(), |(_, rest)| rest);
-    format!("… {whole}")
 }
 
 #[cfg(test)]
@@ -235,8 +238,17 @@ mod tests {
         Ok(())
     }
 
+    fn said(words: &str, done: bool) -> Heard {
+        Heard {
+            number: 1,
+            words: words.into(),
+            level: 0.5,
+            done: done.then(|| Ok(words.into())),
+        }
+    }
+
     #[test]
-    fn hold_speak_let_go_writes() {
+    fn words_are_written_while_they_are_said() {
         let (mut app, todo, now) = app();
         assert!(!app.busy());
         app.keys(true, ms(0));
@@ -245,27 +257,24 @@ mod tests {
         app.tick(ms(230), fine);
         assert!(matches!(todo.try_recv(), Ok(Job::Begin(1, _))));
         assert_eq!(app.shown().unwrap().words, "Speak…");
-        now.set(Heard {
-            number: 1,
-            words: "আমি ভালো".into(),
-            level: 0.5,
-            done: None,
-        });
-        assert_eq!(app.shown().unwrap().words, "আমি ভালো");
-        assert_eq!(app.keys(false, ms(900)), Some(Do::Here));
+        now.set(said("আমি", false));
+        assert_eq!(app.tick(ms(500), fine).as_deref(), Some("আমি"));
+        assert_eq!(app.shown().unwrap().words, "");
+        // Each word once.
+        assert_eq!(app.tick(ms(530), fine), None);
+        now.set(said("আমি ভাল", false));
+        assert_eq!(app.tick(ms(800), fine).as_deref(), Some(" ভাল"));
+        app.keys(false, ms(900));
         assert!(matches!(todo.try_recv(), Ok(Job::End)));
-        now.set(Heard {
-            number: 1,
-            done: Some(Ok("আমি ভালো আছি".into())),
-            ..Heard::default()
-        });
-        let done = app.tick(ms(1200), fine);
-        assert_eq!(done, Some(Do::Write("আমি ভালো আছি ".into())));
+        now.set(said("আমি ভালো", false));
+        assert_eq!(app.tick(ms(930), fine).as_deref(), Some("ো"));
+        now.set(said("আমি ভালো আছি", true));
+        assert_eq!(app.tick(ms(1200), fine).as_deref(), Some(" আছি "));
         assert_eq!(app.last, "আমি ভালো আছি");
         assert!(!app.busy() && app.shown().is_none());
         // The next time starts with nothing of the last.
         app.keys(true, ms(2000));
-        app.tick(ms(2300), fine);
+        assert_eq!(app.tick(ms(2300), fine), None);
         assert_eq!(app.shown().unwrap().words, "Speak…");
         assert_eq!(app.tick(ms(2330), fine), None);
     }
@@ -292,11 +301,13 @@ mod tests {
     }
 
     #[test]
-    fn another_key_while_speaking_writes_nothing() {
+    fn another_key_while_speaking_writes_no_more() {
         let (mut app, todo, now) = app();
         app.keys(true, ms(0));
         app.tick(ms(300), fine);
+        now.set(said("আমি", false));
         app.other_key();
+        assert_eq!(app.last, "আমি");
         assert!(matches!(todo.try_recv(), Ok(Job::Begin(..))));
         assert!(matches!(todo.try_recv(), Ok(Job::Cancel)));
         now.set(Heard {
@@ -305,7 +316,7 @@ mod tests {
             ..Heard::default()
         });
         assert_eq!(app.tick(ms(400), fine), None);
-        assert_eq!(app.keys(false, ms(500)), None);
+        app.keys(false, ms(500));
         assert_eq!(app.tick(ms(600), fine), None);
     }
 
@@ -331,11 +342,5 @@ mod tests {
         app.keys(false, ms(6500));
         app.tick(ms(12_000), fine);
         assert!(!app.busy());
-    }
-
-    #[test]
-    fn a_long_text_shows_its_end() {
-        assert_eq!(end_of("আমি ভালো", 70), "আমি ভালো");
-        assert_eq!(end_of("one two three four", 10), "… four");
     }
 }

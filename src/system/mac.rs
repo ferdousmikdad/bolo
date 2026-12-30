@@ -2,6 +2,8 @@
 
 mod bubble;
 mod menu;
+#[cfg(debug_assertions)]
+pub mod try_out;
 mod write;
 
 use std::{
@@ -22,7 +24,7 @@ use objc2_core_graphics::{CGEventFlags, CGEventSource, CGEventSourceStateID};
 use objc2_foundation::{NSBundle, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
 use crate::{
-    app::{App, Do},
+    app::App,
     settings::Settings,
     worker::{self, Places},
 };
@@ -119,7 +121,8 @@ struct Mac {
     monitor: Option<Retained<AnyObject>>,
     bubble: bubble::Bubble,
     menu: menu::Menu,
-    /// The program that was in front when the key was let go.
+    writer: write::Writer,
+    /// The program that the words go to, from the first word on.
     front: Option<i32>,
 }
 
@@ -159,23 +162,27 @@ impl Mac {
 
     fn frame(&mut self) {
         let now = self.now();
-        let keys = self
-            .app
+        self.app
             .keys(shortcut_down(&self.app.settings.shortcut), now);
-        let tick = self.app.tick(now, ready);
-        for what in [keys, tick].into_iter().flatten() {
-            match what {
-                Do::Here => self.front = front(),
-                Do::Write(words) => {
-                    let place = self.front.take();
-                    if place.is_some() && place != front() {
-                        self.app.note(MOVED, now);
-                    } else if secret() {
-                        self.app.note(PASSWORD, now);
-                    } else {
-                        write::write(words);
-                    }
-                }
+        let heard = self.app.hears();
+        let words = self.app.tick(now, ready);
+        if self.app.hears() && !heard {
+            self.front = None;
+        }
+        if let Some(words) = words {
+            let here = front();
+            let why = if *self.front.get_or_insert(here.unwrap_or(0)) != here.unwrap_or(0) {
+                Some(MOVED)
+            } else if secret() {
+                Some(PASSWORD)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                self.app.stop();
+                self.app.note(why, now);
+            } else {
+                self.writer.write(words);
             }
         }
         self.bubble.show(self.app.shown().as_ref());
@@ -193,7 +200,12 @@ impl Mac {
             let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown;
             let block = RcBlock::new(|event: NonNull<NSEvent>| {
                 // SAFETY: macOS gives a live event.
-                let kind = unsafe { event.as_ref() }.r#type();
+                let event = unsafe { event.as_ref() };
+                // What Bolo writes comes by here too.
+                if write::is_ours(event) {
+                    return;
+                }
+                let kind = event.r#type();
                 with(|mac| {
                     // Which key it was is not asked.
                     if kind == NSEventType::KeyDown {
@@ -301,6 +313,7 @@ pub fn run() {
         monitor: None,
         bubble: bubble::Bubble::new(mtm),
         menu: menu::Menu::new(mtm),
+        writer: write::Writer::new(),
         front: None,
     };
     if first && menu::installed() {
@@ -336,11 +349,7 @@ pub fn pictures(folder: &Path) {
     let mut bubble = bubble::Bubble::new(mtm);
     let notes = [
         ("speak", "Speak…", Some(0.1)),
-        (
-            "words",
-            "তোমার দেশ তোমার জন্য কি করতে পারে তা জিজ্ঞেস করো না",
-            Some(0.9),
-        ),
+        ("words", "", Some(0.9)),
         (
             "note",
             "Bolo is ready. Hold Control + Option and speak.",

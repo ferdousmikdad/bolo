@@ -34,7 +34,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    app::{App, Do},
+    app::App,
     settings::Settings,
     worker::{self, Places},
 };
@@ -125,7 +125,9 @@ struct Win {
     window: HWND,
     ticks: bool,
     bubble: bubble::Bubble,
+    /// The window that the words go to, from the first word on.
     front: Option<isize>,
+    writer: write::Writer,
     icon: menu::Icon,
 }
 
@@ -165,8 +167,8 @@ impl Win {
         let now = self.now();
         let heard = self.app.hears();
         let down = keys::shortcut_down(&self.app.settings.shortcut);
-        let let_go = self.app.keys(down, now);
-        let tick = self.app.tick(now, || {
+        self.app.keys(down, now);
+        let words = self.app.tick(now, || {
             if write::secret() {
                 Err(PASSWORD.into())
             } else {
@@ -174,22 +176,24 @@ impl Win {
             }
         });
         if self.app.hears() && !heard {
-            // Else letting go of the Windows key opens Start.
-            write::hide_from_start();
+            // Else what is written while they are held becomes shortcuts.
+            keys::lift();
+            self.front = None;
         }
-        for what in [let_go, tick].into_iter().flatten() {
-            match what {
-                Do::Here => self.front = Some(front()),
-                Do::Write(words) => {
-                    let place = self.front.take();
-                    if place.is_some_and(|place| place != front()) {
-                        self.app.note(MOVED, now);
-                    } else if write::secret() {
-                        self.app.note(PASSWORD, now);
-                    } else {
-                        write::write(words);
-                    }
-                }
+        if let Some(words) = words {
+            let here = front();
+            let why = if *self.front.get_or_insert(here) != here {
+                Some(MOVED)
+            } else if write::secret() {
+                Some(PASSWORD)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                self.app.stop();
+                self.app.note(why, now);
+            } else {
+                self.writer.write(words);
             }
         }
         self.bubble.show(self.app.shown().as_ref());
@@ -296,6 +300,7 @@ pub fn run() {
         ticks: false,
         bubble: bubble::Bubble::new(),
         front: None,
+        writer: write::Writer::new(),
         icon: menu::Icon::new(window),
     };
     if !win.app.settings.known && menu::installed() {

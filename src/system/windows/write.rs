@@ -1,16 +1,19 @@
 //! Writing where the cursor is, as if it was typed.
 
-use std::{sync::mpsc::sync_channel, thread, time::Duration};
+use std::{
+    sync::mpsc::{Sender, channel, sync_channel},
+    thread,
+    time::Duration,
+};
 
 use windows::Win32::{
     System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
     UI::Accessibility::{CUIAutomation, IUIAutomation},
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, SendInput, VK_LCONTROL,
 };
-
-use super::keys;
 
 fn event(key: u16, unit: u16, flags: u32) -> INPUT {
     INPUT {
@@ -38,37 +41,57 @@ fn send(events: &[INPUT]) {
     };
 }
 
-/// A key that no program knows: Windows then takes the Windows key as part of
-/// a shortcut.
-pub fn hide_from_start() {
+/// These keys count as let go, whatever the hand does. First a key that no
+/// program knows: else Windows opens Start for its own key.
+pub fn let_go(held: &[u16]) {
     const NOTHING: u16 = 0xE8;
-    send(&[event(NOTHING, 0, 0), event(NOTHING, 0, KEYEVENTF_KEYUP)]);
+    let mut events = vec![event(NOTHING, 0, 0), event(NOTHING, 0, KEYEVENTF_KEYUP)];
+    for key in held {
+        // The left Ctrl is the only one that is not an extended key.
+        let more = if *key == VK_LCONTROL {
+            0
+        } else {
+            KEYEVENTF_EXTENDEDKEY
+        };
+        events.push(event(*key, 0, KEYEVENTF_KEYUP | more));
+    }
+    send(&events);
 }
 
-pub fn write(words: String) {
-    thread::spawn(move || {
-        // The user's own keys would make shortcuts of it.
-        for _ in 0..150 {
-            if !keys::any_held() {
-                break;
+/// Writes in the right order, on a thread of its own.
+pub struct Writer(Sender<String>);
+
+impl Writer {
+    pub fn new() -> Self {
+        let (out, words) = channel::<String>();
+        thread::spawn(move || {
+            for words in words {
+                for letter in words.chars() {
+                    key(letter);
+                    // Some apps lose letters that come all at once.
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
-            thread::sleep(Duration::from_millis(20));
-        }
-        for letter in words.chars() {
-            let mut units = [0; 2];
-            let events: Vec<INPUT> = letter
-                .encode_utf16(&mut units)
-                .iter()
-                .flat_map(|unit| {
-                    [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP]
-                        .map(|flags| event(0, *unit, flags))
-                })
-                .collect();
-            send(&events);
-            // Some apps lose letters that come all at once.
-            thread::sleep(Duration::from_millis(1));
-        }
-    });
+        });
+        Self(out)
+    }
+
+    pub fn write(&self, words: String) {
+        let _ = self.0.send(words);
+    }
+}
+
+fn key(letter: char) {
+    let mut units = [0; 2];
+    let events: Vec<INPUT> = letter
+        .encode_utf16(&mut units)
+        .iter()
+        .flat_map(|unit| {
+            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP]
+                .map(|flags| event(0, *unit, flags))
+        })
+        .collect();
+    send(&events);
 }
 
 /// Whether a password field has the keyboard. An app that does not answer

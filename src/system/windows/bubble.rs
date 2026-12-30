@@ -38,6 +38,8 @@ const HIGH: i32 = 44;
 const SIDE: i32 = 18;
 const BARS: [f32; 4] = [0.55, 1.0, 0.75, 0.4];
 const BARS_WIDE: i32 = 34;
+/// The bars alone.
+const ONLY_BARS: i32 = 21;
 
 /// Windows writes colours as blue, green, red.
 const BLACK: u32 = 0x0015_1312;
@@ -273,7 +275,11 @@ impl Bubble {
             );
             SelectObject(screen, old);
             ReleaseDC(self.window, screen);
-            let wide = px(2 * SIDE + if bars { BARS_WIDE } else { 0 }) + size.right;
+            let wide = if words.is_empty() {
+                px(2 * SIDE + ONLY_BARS)
+            } else {
+                px(2 * SIDE + if bars { BARS_WIDE } else { 0 }) + size.right
+            };
             let high = px(HIGH);
             PAINT.with(|paint| {
                 let new = Paint {

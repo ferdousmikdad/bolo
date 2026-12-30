@@ -16,6 +16,8 @@ const BAR: f64 = 3.0;
 const BARS: [f32; 4] = [0.55, 1.0, 0.75, 0.4];
 /// The bars and the room after them.
 const BARS_WIDE: f64 = 34.0;
+/// The bars alone.
+const ONLY_BARS: f64 = 21.0;
 
 pub struct Bubble {
     panel: Retained<NSPanel>,
@@ -113,7 +115,12 @@ impl Bubble {
             self.words.sizeToFit();
             let size = self.words.frame().size;
             let left = SIDE + if bars { BARS_WIDE } else { 0.0 };
-            let wide = left + size.width + SIDE;
+            let wide = if shown.words.is_empty() {
+                2.0 * SIDE + ONLY_BARS
+            } else {
+                left + size.width + SIDE
+            };
+            self.words.setHidden(shown.words.is_empty());
             self.words.setFrame(rect(
                 left,
                 ((HIGH - size.height) / 2.0).round(),
