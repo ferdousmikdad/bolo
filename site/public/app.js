@@ -176,6 +176,7 @@ fetch("/languages.json").then(answer => answer.json()).then(all => {
   language.value = guess();
   $("choose").hidden = false;
   invite();
+  tiles(false);
 }).catch(() => show("idle", "Try it", "The languages did not load. Please open the page again."));
 language.onchange = () => {
   try { localStorage.setItem(CHOICE, language.value); } catch {}
@@ -195,20 +196,64 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // The download for this computer comes first.
-const windows = /Windows/.test(navigator.userAgent);
-if (windows) {
-  const [first, second] = [$("first"), $("second")];
-  [first.href, second.href] = [second.href, first.href];
-  [first.textContent, second.textContent] = [second.textContent, first.textContent];
-  [first.dataset.for, second.dataset.for] = [second.dataset.for, first.dataset.for];
+const system = /Windows/.test(navigator.userAgent) ? "windows" : "mac";
+const other = system === "mac" ? "windows" : "mac";
+const FILES = { mac: ["/download/Bolo.dmg", "macOS"], windows: ["/download/Bolo-Setup.exe", "Windows"] };
+for (const link of document.querySelectorAll("[data-get]")) {
+  link.dataset.for = link.dataset.get === "second" ? other : system;
+  const [file, name] = FILES[link.dataset.for];
+  link.href = file;
+  if (link.dataset.get !== "short") link.textContent = `Download for ${name}`;
+}
+if (system === "windows") {
+  for (const one of document.querySelectorAll("[data-windows]")) one.textContent = one.dataset.windows;
 }
 const OPEN = {
-  mac: "Drag Bolo to Applications and open it. The first time, macOS blocks it, because Apple has not checked it: allow it in System Settings, Privacy & Security, Open Anyway.",
-  windows: "Open Bolo-Setup.exe. If Windows shows a blue warning, because the file is not signed: More info, Run anyway.",
+  mac: "Drag Bolo to Applications and open it. The first time, macOS blocks it, because Apple has not checked it: allow it in System Settings, Privacy & Security, Open Anyway. Then look for its icon in the menu bar.",
+  windows: "Open Bolo-Setup.exe. If Windows shows a blue warning, because the file is not signed: More info, Run anyway. Then look for its icon near the clock.",
 };
-for (const link of [$("first"), $("second")]) {
+for (const link of document.querySelectorAll("a[data-for]")) {
   link.addEventListener("click", () => {
-    $("open").textContent = OPEN[link.dataset.for];
+    $("open").firstElementChild.textContent = OPEN[link.dataset.for];
     $("open").hidden = false;
   });
+}
+$("open").lastElementChild.onclick = () => { $("open").hidden = true; };
+
+const moved = () => $("bar").classList.toggle("down", scrollY > 260);
+addEventListener("scroll", moved, { passive: true });
+moved();
+
+// All languages: a click on one makes it the language to try.
+const FIRST = ["bn", "en", "hi-Deva", "ar", "es", "fr", "zh-Hans", "ur", "pt", "ru", "ja", "de", "id", "tr", "ko", "ta"];
+function tiles(all) {
+  const first = FIRST.map(code => list.languages.find(one => one.code === code)).filter(Boolean);
+  const rest = all ? list.languages.filter(one => !first.includes(one)) : [];
+  $("tiles").replaceChildren(...[...first, ...rest].map(one => {
+    const tile = document.createElement("button"), own = document.createElement("b"), name = document.createElement("span");
+    tile.type = "button";
+    tile.title = `Try ${one.name}`;
+    own.textContent = one.own;
+    own.lang = one.code.split(/[-_]/)[0];
+    own.dir = "auto";
+    own.classList.toggle("long", one.own.length > 11);
+    name.textContent = one.name;
+    tile.append(own, name);
+    tile.onclick = () => {
+      language.value = one.code;
+      language.onchange();
+      scrollTo({ top: 0 });
+    };
+    return tile;
+  }));
+  $("all").textContent = `Show all ${list.languages.length}`;
+  $("all").hidden = all;
+}
+$("all").onclick = () => tiles(true);
+
+for (const button of $("shots").children) {
+  button.onclick = () => {
+    $("stage").dataset.shot = button.dataset.shot;
+    for (const one of $("shots").children) one.setAttribute("aria-pressed", one === button);
+  };
 }
