@@ -27,10 +27,10 @@
   <h1>Speak in 75+ languages, and Bolo writes it <span>right where your cursor is.</span></h1>
 
   <div class="try" id="try" data-state="idle">
+    <label class="choose" id="choose" hidden><span id="own"></span><select id="language" aria-label="The language you speak"></select></label>
     <textarea id="words" rows="1" readonly dir="auto" aria-label="What you say is written here" placeholder="Click and speak"></textarea>
     <button id="speak" type="button">Try it</button>
   </div>
-  <label class="choose" id="choose" hidden>I speak <select id="language"></select></label>
   <p class="note" id="note" role="status">Your voice stays on your device.</p>
 
   <a class="download" id="first" href="/download/Bolo.dmg" data-for="mac">Download for macOS</a>

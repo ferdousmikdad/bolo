@@ -9,6 +9,7 @@ let worker;          // hears the words, away from the page
 let ready = false;   // the language is in memory
 let sound;           // the open microphone
 let list;            // the languages, and where they are
+let soon;            // a language was chosen just now
 
 function show(state, button, message) {
   field.dataset.state = state;
@@ -28,13 +29,15 @@ const chosen = () => list.languages.find(one => one.code === language.value);
 const size = () => Math.round((chosen().size + list.quiet.size) / 1e6);
 
 function invite() {
+  $("own").textContent = chosen().own;
   words.lang = chosen().code.split(/[-_]/)[0];
   words.placeholder = PLACE;
   field.style.removeProperty("--done");
   show("idle", "Try it", `The first try downloads ${chosen().name}, ${size()} MB. Your voice stays on your device.`);
 }
 
-function load() {
+/** Brings the chosen language, and then listens if the user pressed for it. */
+function load(listen) {
   if (!list) return;
   if (!window.Worker || !window.WebAssembly || !window.AudioWorkletNode || !window.DecompressionStream || !navigator.mediaDevices) {
     show("idle", "Try it", NO);
@@ -58,7 +61,7 @@ function load() {
       words.placeholder = PLACE;
       show("idle", "Speak", `Ready. Click Speak and say something in ${name}.`);
       // It was here from last time: no need for a second click.
-      if (Date.now() - since < 6000) hear();
+      if (listen && Date.now() - since < 6000) hear();
     } else if (data.failed) {
       failed(data.failed === "download"
         ? "The download stopped. Check the internet and try again."
@@ -84,10 +87,12 @@ async function hear() {
   if (sound) return;
   const mine = sound = {};
   try {
-    mine.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false } });
+    // All is made ready at the same time: the first word must not be lost.
     mine.context = new AudioContext();
-    await mine.context.audioWorklet.addModule("/mic.js");
-    await mine.context.resume();
+    const path = Promise.all([mine.context.audioWorklet.addModule("/mic.js"), mine.context.resume()]);
+    path.catch(() => {});
+    mine.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false } });
+    await path;
   } catch (error) {
     if (sound === mine) silence();
     show("idle", "Speak", error.name === "NotAllowedError"
@@ -145,7 +150,7 @@ speak.onclick = () => {
   const state = field.dataset.state;
   if (state === "hearing") stop();
   else if (state === "loading") failed("Stopped.");
-  else if (state === "idle") ready ? hear() : load();
+  else if (state === "idle") ready ? hear() : load(true);
 };
 words.onclick = () => {
   if (field.dataset.state === "idle" && !words.value) speak.click();
@@ -177,6 +182,11 @@ language.onchange = () => {
   failed("");
   write("");
   invite();
+  // It comes at once. With the arrow keys one passes others on the way.
+  clearTimeout(soon);
+  soon = setTimeout(() => {
+    if (!worker) load(false);
+  }, 700);
 };
 
 // Nobody is looking: the microphone does not stay open.
