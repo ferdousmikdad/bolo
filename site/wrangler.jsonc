@@ -6,7 +6,7 @@
   "preview_urls": false,
   "routes": [{ "pattern": "bolo.ferdousmikdad.com", "custom_domain": true }],
   "assets": {
-    "directory": "../target/site/public",
+    "directory": "../target/site",
     "binding": "ASSETS",
     "run_worker_first": ["/", "/download/*"]
   }

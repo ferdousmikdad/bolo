@@ -1,65 +1,47 @@
-"""Puts the site together in target/site: the page, and the big files in parts
-small enough for Cloudflare. Called by build.sh.
+"""Puts the site together in target/site. Called by build.sh.
 
-pack.py <version> <installers> <model> <engine> <out>
+pack.py <version> <installers> <voice.wasm> <out>
 """
-import hashlib
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
-PART = 20 * 1024 * 1024
-version, installers, model, engine, out = sys.argv[1], *map(Path, sys.argv[2:])
+version, installers, voice, public = sys.argv[1], *map(Path, sys.argv[2:])
 here = Path(__file__).parent
-public = out / "public"
 
-if out.exists():
-    shutil.rmtree(out)
+if public.exists():
+    shutil.rmtree(public)
 shutil.copytree(here / "public", public, ignore=shutil.ignore_patterns(".DS_Store"))
-(public / "parts").mkdir()
-(public / "engine").mkdir()
-
-
-def parts(path):
-    """The name of each part is its sum, so it can be kept forever."""
-    whole = path.read_bytes()
-    made = []
-    for at in range(0, len(whole), PART):
-        part = whole[at:at + PART]
-        name = hashlib.sha256(part).hexdigest()[:32] + (".wasm" if path.suffix == ".wasm" else ".bin")
-        (public / "parts" / name).write_bytes(part)
-        made.append({"url": f"/parts/{name}", "size": len(part)})
-    return {"size": len(whole), "sum": hashlib.sha256(whole).hexdigest(), "parts": made}
-
-
 page = public / "index.html"
 page.write_text(page.read_text().replace("@VERSION@", version))
-shutil.copy(here.parent / "THIRD-PARTY-NOTICES.md", public / "licenses.txt")
-with open(public / "licenses.txt", "a") as notices:
-    notices.write("\n\n## On this website\n\nThe voice runs in the browser with the WebAssembly build of sherpa-onnx 2.0.4 "
-                  "(npm package sherpa-onnx, Apache-2.0). Changed: engine.js uses files in memory in place of Node.js files.\n")
+shutil.copy(voice, public / "voice.wasm")
+(public / "download").mkdir()
+for name in ("Bolo.dmg", "Bolo-Setup.exe"):
+    shutil.copy(installers / name, public / "download" / name)
+notices = (here.parent / "THIRD-PARTY-NOTICES.md").read_text()
+(public / "licenses.txt").write_text(
+    notices + "\n\n## On this website\n\nThe page hears with the same tinyasr and the same models, not changed: "
+    "/voice.wasm is tinyasr as WebAssembly, and the browser gets the models from Hugging Face.\n")
 
-glue = (engine / "sherpa-onnx-wasm-nodejs.js").read_text()
-for old, new in (
-    ('if(!ENVIRONMENT_IS_NODE){throw new Error("NODERAWFS is currently only supported on Node.js environment.")}', ""),
-    ("for(var _key in NODERAWFS){FS[_key]=_wrapNodeError(NODERAWFS[_key])}", ""),
-    ('var nodePath=require("path")', "var nodePath=globalThis.enginePath"),
-):
-    if glue.count(old) != 1:
-        sys.exit("The engine is not the one this was made for.")
-    glue = glue.replace(old, new)
-(public / "engine" / "engine.js").write_text(
-    "// sherpa-onnx 2.0.4, Apache-2.0. Changed for Bolo: files are in memory, not those of Node.js.\n" + glue)
-shutil.copy(engine / "sherpa-onnx-asr.js", public / "engine" / "asr.js")
+# The page offers the languages of the app, from the same place.
+source = (here.parent / "src" / "languages.rs").read_text()
+origin = re.search(r'FROM: &str = "([^"]+)"', source)[1]
+one = r'File \{\s*name: "([^"]+)",\s*size: ([\d_]+),\s*sum:\s*"(\w+)",?\s*\}'
 
-(public / "engine" / "files.json").write_text(json.dumps([
-    {"name": name, **parts(path)} for name, path in [
-        ("engine.wasm", engine / "sherpa-onnx-wasm-nodejs.wasm"),
-        *((name, model / name) for name in ("encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")),
-    ]]))
-(out / "downloads.json").write_text(json.dumps({
-    f"/download/{name}": {"name": name, "type": kind, **parts(installers / name)} for name, kind in [
-        ("Bolo.dmg", "application/x-apple-diskimage"),
-        ("Bolo-Setup.exe", "application/vnd.microsoft.portable-executable"),
-    ]}))
+
+def file(match):
+    return {"url": f"{origin}/{match[0]}.gz", "size": int(match[1]), "sum": match[2]}
+
+
+files = [file(match) for match in re.findall(one, source.split("const FILES")[1])]
+languages = [
+    {"code": code, "name": name, "own": own, **files[int(at)]}
+    for code, name, own, at in re.findall(r'^    l\("([^"]+)", "([^"]+)", "([^"]+)", (\d+)\),$', source, re.M)
+]
+count = int(re.search(r"ALL: \[Language; (\d+)\]", source)[1])
+if len(languages) != count:
+    sys.exit(f"{len(languages)} languages of {count} were read.")
+quiet = file(re.search("QUIET: File = " + one, source).groups())
+(public / "languages.json").write_text(json.dumps({"quiet": quiet, "languages": languages}, ensure_ascii=False))

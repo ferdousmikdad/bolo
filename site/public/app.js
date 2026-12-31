@@ -1,11 +1,14 @@
 // The page: trying Bolo in the browser, and the downloads.
 const $ = id => document.getElementById(id);
-const field = $("try"), words = $("words"), speak = $("speak"), note = $("note");
+const field = $("try"), words = $("words"), speak = $("speak"), note = $("note"), language = $("language");
 const PLACE = words.placeholder;
+const NO = "The voice cannot run in this browser. Bolo for Mac or Windows does not need a browser.";
+const CHOICE = "language";
 
 let worker;          // hears the words, away from the page
-let ready = false;   // the model is in memory
+let ready = false;   // the language is in memory
 let sound;           // the open microphone
+let list;            // the languages, and where they are
 
 function show(state, button, message) {
   field.dataset.state = state;
@@ -21,32 +24,45 @@ function write(text) {
   words.scrollTop = words.scrollHeight;
 }
 
+const chosen = () => list.languages.find(one => one.code === language.value);
+const size = () => Math.round((chosen().size + list.quiet.size) / 1e6);
+
+function invite() {
+  words.lang = chosen().code.split(/[-_]/)[0];
+  words.placeholder = PLACE;
+  field.style.removeProperty("--done");
+  show("idle", "Try it", `The first try downloads ${chosen().name}, ${size()} MB. Your voice stays on your device.`);
+}
+
 function load() {
-  if (!window.Worker || !window.WebAssembly || !window.AudioWorkletNode || !navigator.mediaDevices) {
-    show("idle", "Try it", "This browser cannot run the voice model. Bolo for Mac or Windows does not need a browser.");
+  if (!list) return;
+  if (!window.Worker || !window.WebAssembly || !window.AudioWorkletNode || !window.DecompressionStream || !navigator.mediaDevices) {
+    show("idle", "Try it", NO);
     return;
   }
   const since = Date.now();
-  show("loading", "Cancel", "This happens once. The next time it is already here.");
-  words.placeholder = "Voice model…";
+  const name = chosen().name;
+  show("loading", "Cancel", "This happens once for each language.");
+  words.placeholder = `${name}…`;
   worker = new Worker("/listen.js");
-  worker.onerror = () => failed("The voice model could not start in this browser. Bolo for Mac or Windows does not need a browser.");
+  worker.postMessage({ code: language.value, load: [chosen(), list.quiet] });
+  worker.onerror = () => failed(NO);
   worker.onmessage = ({ data }) => {
     if (data.done !== undefined) {
       field.style.setProperty("--done", data.done / data.all);
       words.placeholder = data.done < data.all
-        ? `Voice model: ${Math.round(data.done / 1e6)} of ${Math.round(data.all / 1e6)} MB`
-        : "Starting the voice model…";
+        ? `${name}: ${Math.round(data.done / 1e6)} of ${Math.round(data.all / 1e6)} MB`
+        : `Starting ${name}…`;
     } else if (data.ready) {
       ready = true;
-      words.placeholder = "Click and speak Bangla";
-      show("idle", "Speak", "Ready. Click Speak and say something in Bangla.");
+      words.placeholder = PLACE;
+      show("idle", "Speak", `Ready. Click Speak and say something in ${name}.`);
       // It was here from last time: no need for a second click.
       if (Date.now() - since < 6000) hear();
     } else if (data.failed) {
       failed(data.failed === "download"
-        ? "The download stopped. Check the internet and try again: finished parts are kept."
-        : "The voice model could not start in this browser. Bolo for Mac or Windows does not need a browser.");
+        ? "The download stopped. Check the internet and try again."
+        : NO);
     } else if (data.words !== undefined) {
       write(data.words);
       if (data.last) finished();
@@ -82,10 +98,10 @@ async function hear() {
   if (sound !== mine) return close(mine);
   const mic = new AudioWorkletNode(mine.context, "mic", { numberOfOutputs: 0 });
   mic.port.onmessage = ({ data }) => {
-    if (sound === mine) worker.postMessage({ sound: data, rate: mine.context.sampleRate }, [data.buffer]);
+    if (sound === mine) worker.postMessage({ sound: data }, [data.buffer]);
   };
   mine.context.createMediaStreamSource(mine.stream).connect(mic);
-  worker.postMessage({ start: true });
+  worker.postMessage({ start: true, rate: mine.context.sampleRate });
   write("");
   words.placeholder = "Speak now…";
   show("hearing", "Stop", "Listening. Your voice stays on your device.");
@@ -102,14 +118,13 @@ function silence() {
 }
 
 function stop() {
-  const rate = sound.context.sampleRate;
   silence();
-  worker.postMessage({ stop: true, rate });
+  worker.postMessage({ stop: true });
   show("ending", "Speak");
 }
 
 function finished() {
-  words.placeholder = "Click and speak Bangla";
+  words.placeholder = PLACE;
   if (!words.value) return show("idle", "Speak", "I heard no words. Try again, a little closer to the microphone.");
   show("idle", "Speak", "Bolo does this in every app on your computer. ");
   const copy = document.createElement("button");
@@ -129,12 +144,41 @@ function finished() {
 speak.onclick = () => {
   const state = field.dataset.state;
   if (state === "hearing") stop();
-  else if (state === "loading") failed("Stopped. Finished parts are kept for the next time.");
+  else if (state === "loading") failed("Stopped.");
   else if (state === "idle") ready ? hear() : load();
 };
 words.onclick = () => {
   if (field.dataset.state === "idle" && !words.value) speak.click();
 };
+
+// The languages. The first choice is the one from last time, or that of the
+// browser; in Bangladesh, where most browsers are in English, it is Bangla.
+function guess() {
+  let old;
+  try { old = localStorage.getItem(CHOICE); } catch {}
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Dhaka" ? ["bn"] : [];
+  for (const want of [old, ...here, ...navigator.languages]) {
+    const found = list.languages.find(one => one.code === want)
+      ?? list.languages.find(one => want && one.code.split(/[-_]/)[0] === want.split("-")[0]);
+    if (found) return found.code;
+  }
+  return "en";
+}
+fetch("/languages.json").then(answer => answer.json()).then(all => {
+  list = all;
+  language.replaceChildren(...list.languages.map(one =>
+    new Option(one.own === one.name ? one.name : `${one.name} · ${one.own}`, one.code)));
+  language.value = guess();
+  $("choose").hidden = false;
+  invite();
+}).catch(() => show("idle", "Try it", "The languages did not load. Please open the page again."));
+language.onchange = () => {
+  try { localStorage.setItem(CHOICE, language.value); } catch {}
+  failed("");
+  write("");
+  invite();
+};
+
 // Nobody is looking: the microphone does not stay open.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && field.dataset.state === "hearing") stop();

@@ -1,78 +1,57 @@
-// Away from the page: brings the voice model, keeps it for the next time, and
-// turns sound into words. The sound goes nowhere else.
-
-// The part of Node.js' "path" that the engine asks for.
-const tidy = path => {
-  const names = [];
-  for (const name of path.split("/")) {
-    if (name === "..") names.pop();
-    else if (name && name !== ".") names.push(name);
-  }
-  return (path.startsWith("/") ? "/" : "") + names.join("/") || ".";
-};
-self.enginePath = {
-  isAbsolute: path => path.startsWith("/"),
-  normalize: tidy,
-  join: (...paths) => tidy(paths.filter(Boolean).join("/")),
-  basename: path => path.replace(/\/+$/, "").split("/").pop(),
-  dirname: path => tidy(path.replace(/\/+$/, "").replace(/[^/]*$/, "") || "."),
-  resolve: (...paths) => tidy(paths.reduce((all, path) => path.startsWith("/") ? path : `${all}/${path}`, "/")),
-  relative: (from, to) => {
-    const [a, b] = [from, to].map(path => tidy(path).split("/").filter(Boolean));
-    while (a.length && a[0] === b[0]) a.shift(), b.shift();
-    return [...a.map(() => ".."), ...b].join("/");
-  },
-};
-self.enginePath.posix = self.enginePath;
-
-importScripts("/engine/engine.js", "/engine/asr.js");
-
-const KEPT = "bolo-model";
-let engine, stream;
+// Away from the page: brings a language, keeps it for the next time, and turns
+// sound into words. The sound goes nowhere else.
+const KEPT = "bolo-languages";
+let voice, code;
 
 class Download extends Error {}
 
-/** One piece, from last time or from the internet. */
-async function piece(shelf, url, size, more) {
-  const old = await shelf?.match(url);
-  if (old) {
-    const bytes = new Uint8Array(await old.arrayBuffer());
-    if (bytes.length === size) return more(size), bytes;
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  try {
-    const answer = await fetch(url);
-    if (!answer.ok) throw new Error(answer.status);
-    const reader = answer.body.getReader();
-    for (let next; !(next = await reader.read()).done; at += next.value.length) {
-      bytes.set(next.value, at);
-      more(next.value.length);
+/** One file, from last time or from the internet, unpacked. */
+async function bring(shelf, file, more) {
+  let packed = await shelf?.match(file.url).then(old => old?.arrayBuffer());
+  if (packed?.byteLength === file.size) {
+    more(file.size);
+  } else {
+    packed = new Uint8Array(file.size);
+    let at = 0;
+    try {
+      const answer = await fetch(file.url, { referrerPolicy: "no-referrer" });
+      if (!answer.ok) throw new Error(answer.status);
+      const reader = answer.body.getReader();
+      for (let next; !(next = await reader.read()).done; at += next.value.length) {
+        packed.set(next.value, at);
+        more(next.value.length);
+      }
+      const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", packed));
+      if (at !== file.size || hex(sum) !== file.sum) throw new Error("not the right file");
+    } catch (error) {
+      throw new Download(file.url, { cause: error });
     }
-  } catch (error) {
-    throw new Download(error);
+    // No room to keep it is no reason to stop.
+    await shelf?.put(file.url, new Response(packed)).catch(() => {});
   }
-  if (at !== size) throw new Download("not complete");
-  // No room to keep it is no reason to stop.
-  await shelf?.put(url, new Response(bytes)).catch(() => {});
-  return bytes;
+  const unpacked = new Response(packed).body.pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(unpacked).arrayBuffer());
 }
 
-async function load() {
-  let files;
+const hex = bytes => Array.from(bytes, one => one.toString(16).padStart(2, "0")).join("");
+
+/** Puts bytes into the engine's memory while `use` works with them. */
+function lend(bytes, use) {
+  const count = Math.ceil(bytes.byteLength / 4);
+  const at = voice.room(count);
+  new Uint8Array(voice.memory.buffer, at, bytes.byteLength)
+    .set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   try {
-    const answer = await fetch("/engine/files.json");
-    if (!answer.ok) throw new Error(answer.status);
-    files = await answer.json();
-  } catch (error) {
-    throw new Download(error);
+    return use(at);
+  } finally {
+    voice.leave(at, count);
   }
+}
+
+async function load(files) {
   const shelf = await self.caches?.open(KEPT).catch(() => undefined);
-  const urls = files.flatMap(file => file.parts.map(part => part.url));
-  // What an older version left.
-  for (const old of await shelf?.keys() ?? []) {
-    if (!urls.includes(new URL(old.url).pathname)) await shelf.delete(old);
-  }
+  // The model of the older page.
+  self.caches?.delete("bolo-model").catch(() => {});
 
   const all = files.reduce((sum, file) => sum + file.size, 0);
   let done = 0, told = 0;
@@ -83,61 +62,45 @@ async function load() {
       postMessage({ done, all });
     }
   };
-  const have = {};
-  await Promise.all(files.map(async file => {
-    const pieces = await Promise.all(file.parts.map(part => piece(shelf, part.url, part.size, more)));
-    const whole = new Uint8Array(file.size);
-    let at = 0;
-    for (const one of pieces) whole.set(one, at), at += one.length;
-    have[file.name] = whole;
-  }));
-
-  const module = { wasmBinary: have["engine.wasm"], print() {}, printErr() {} };
-  await Module(module);
-  const names = ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"];
-  for (const name of names) module.FS.writeFile("/" + name, have[name], { canOwn: true });
-  // The same as in src/engine.rs of the app.
-  engine = createOnlineRecognizer(module, {
-    featConfig: { sampleRate: 16000, featureDim: 80 },
-    modelConfig: {
-      transducer: { encoder: "/encoder.onnx", decoder: "/decoder.onnx", joiner: "/joiner.onnx" },
-      tokens: "/tokens.txt", numThreads: 1, provider: "cpu", debug: 0,
-    },
-    decodingMethod: "greedy_search", maxActivePaths: 4, enableEndpoint: 0,
+  const engine = fetch("/voice.wasm").then(answer => {
+    if (!answer.ok) throw new Error(answer.status);
+    return answer.arrayBuffer();
+  }).catch(error => {
+    throw new Download("/voice.wasm", { cause: error });
   });
-  // The engine has its own copy now.
-  for (const name of names) module.FS.unlink("/" + name);
+  const [bytes, asr, quiet] = await Promise.all([engine, ...files.map(file => bring(shelf, file, more))]);
+  const { instance } = await WebAssembly.instantiate(bytes, { env: { now: () => performance.now() / 1000 } });
+  voice = instance.exports;
+  if (!lend(asr, a => lend(quiet, b => voice.load(a, asr.length, b, quiet.length)))) throw new Error("cannot be read");
 }
 
-function hear(sound, rate) {
-  stream.acceptWaveform(rate, sound);
-  work();
+function words() {
+  const size = voice.words();
+  return new TextDecoder().decode(new Uint8Array(voice.memory.buffer, voice.words_at(), size));
 }
 
-function work() {
-  while (engine.isReady(stream)) engine.decode(stream);
-}
-
-const words = () => engine.getResult(stream).text.replaceAll("<unk>", " ").split(/\s+/).filter(Boolean).join(" ");
-
-const loading = load().then(() => postMessage({ ready: true }), error => {
-  console.error(error);
-  postMessage({ failed: error instanceof Download ? "download" : "start" });
-});
-
+let loading;
 onmessage = async ({ data }) => {
-  await loading;
-  if (data.start) {
-    stream?.free();
-    stream = engine.createStream();
-  } else if (data.sound) {
-    hear(data.sound, data.rate);
-    postMessage({ words: words() });
-  } else if (data.stop) {
-    // A little quiet at the end lets the last word be heard.
-    hear(new Float32Array(Math.round(data.rate * 0.7)), data.rate);
-    stream.inputFinished();
-    work();
-    postMessage({ words: words(), last: true });
+  try {
+    if (data.load) {
+      code = new TextEncoder().encode(data.code);
+      loading = load(data.load);
+      await loading;
+      postMessage({ ready: true });
+      return;
+    }
+    await loading;
+    if (data.start) {
+      if (!lend(code, at => voice.start(at, code.length, data.rate))) throw new Error("cannot start");
+    } else if (data.sound) {
+      lend(data.sound, at => voice.hear(at, data.sound.length));
+      postMessage({ words: words() });
+    } else if (data.stop) {
+      voice.end();
+      postMessage({ words: words(), last: true });
+    }
+  } catch (error) {
+    console.error(error);
+    postMessage({ failed: error instanceof Download ? "download" : "start" });
   }
 };

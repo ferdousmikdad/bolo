@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bolo: speak and it is written</title>
-<meta name="description" content="Hold a key and speak. Bolo writes it where your cursor is, in any app. Free, for Mac and Windows, and it works without internet.">
+<meta name="description" content="Hold a key and speak. Bolo writes it where your cursor is, in any app. Free, for Mac and Windows. Your voice stays on your computer.">
 <link rel="canonical" href="https://bolo.ferdousmikdad.com/">
 <meta property="og:title" content="Bolo: speak and it is written">
 <meta property="og:description" content="Hold a key and speak. Bolo writes it where your cursor is. Free, for Mac and Windows.">
@@ -27,14 +27,14 @@
   <h1>Speak in 75+ languages, and Bolo writes it <span>right where your cursor is.</span></h1>
 
   <div class="try" id="try" data-state="idle">
-    <textarea id="words" rows="1" readonly lang="bn" aria-label="What you say is written here" placeholder="Click and speak Bangla"></textarea>
+    <textarea id="words" rows="1" readonly dir="auto" aria-label="What you say is written here" placeholder="Click and speak"></textarea>
     <button id="speak" type="button">Try it</button>
   </div>
-  <p class="note" id="note" role="status">The first try downloads the voice model, about 110 MB. Your voice stays on your device.</p>
+  <label class="choose" id="choose" hidden>I speak <select id="language"></select></label>
+  <p class="note" id="note" role="status">Your voice stays on your device.</p>
 
   <a class="download" id="first" href="/download/Bolo.dmg" data-for="mac">Download for macOS</a>
   <a class="other" id="second" href="/download/Bolo-Setup.exe" data-for="windows">Download for Windows</a>
-  <p class="note">Version @VERSION@ writes Bangla. The other languages come with 0.4.0.</p>
   <p class="note open" id="open" role="status" hidden></p>
 </main>
 
