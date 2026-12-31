@@ -12,7 +12,7 @@ const BUSY: &str = "I cannot open the microphone.";
 
 pub struct Open {
     /// Closes the microphone when it goes.
-    _stream: Stream,
+    _stream: Option<Stream>,
     pub sound: Receiver<Vec<f32>>,
     pub rate: u32,
 }
@@ -32,6 +32,10 @@ pub fn all() -> Vec<(String, String)> {
 
 /// The chosen one, or the computer's own choice when it is not there.
 pub fn open(chosen: &str) -> Result<Open, String> {
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os("BOLO_SOUND") {
+        return from_file(file.as_ref());
+    }
     let host = cpal::default_host();
     let wanted = chosen.parse().ok().and_then(|id| host.device_by_id(&id));
     let device = wanted.or_else(|| host.default_input_device()).ok_or(NONE)?;
@@ -47,9 +51,33 @@ pub fn open(chosen: &str) -> Result<Open, String> {
     }?;
     stream.play().map_err(|_| BUSY)?;
     Ok(Open {
-        _stream: stream,
+        _stream: Some(stream),
         sound,
         rate: config.sample_rate,
+    })
+}
+
+/// To try things without speaking: a sound file, as fast as one speaks, and
+/// then quiet.
+#[cfg(debug_assertions)]
+fn from_file(file: &std::path::Path) -> Result<Open, String> {
+    let (words, rate) = crate::wav::read(file)?;
+    let (out, sound) = channel();
+    std::thread::spawn(move || {
+        let piece = rate as usize / 50;
+        let quiet = std::iter::repeat_n(0.0001, rate as usize * 60);
+        let all: Vec<f32> = words.into_iter().chain(quiet).collect();
+        for piece in all.chunks(piece) {
+            if out.send(piece.to_vec()).is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    Ok(Open {
+        _stream: None,
+        sound,
+        rate,
     })
 }
 

@@ -27,6 +27,34 @@ fn hold(down: bool) {
     }
 }
 
+/// With `BOLO_PICTURES` set to a folder: a picture of the page each second.
+pub fn pictures() {
+    let Some(folder) = std::env::var_os("BOLO_PICTURES").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let number = std::cell::Cell::new(0);
+    let timer = every(1.0, move || {
+        number.set(number.get() + 1);
+        let file = folder.join(format!("{}.tiff", number.get()));
+        let Some(Some(page)) = super::with(|mac| mac.window.as_ref().map(|one| one.page())) else {
+            return;
+        };
+        let done = block2::RcBlock::new(
+            move |picture: *mut objc2_app_kit::NSImage, _: *mut objc2_foundation::NSError| {
+                // SAFETY: macOS gives a picture or nothing.
+                if let Some(data) =
+                    unsafe { picture.as_ref() }.and_then(|one| one.TIFFRepresentation())
+                {
+                    let _ = std::fs::write(&file, data.to_vec());
+                }
+            },
+        );
+        // SAFETY: the block has the arguments macOS gives.
+        unsafe { page.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+    });
+    std::mem::forget(timer);
+}
+
 pub fn run() {
     let mtm = MainThreadMarker::new().expect("main runs on the first thread");
     if !write::allowed() {

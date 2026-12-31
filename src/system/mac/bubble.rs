@@ -21,7 +21,6 @@ const ONLY_BARS: f64 = 21.0;
 
 pub struct Bubble {
     panel: Retained<NSPanel>,
-    back: Retained<NSBox>,
     bars: Vec<Retained<NSBox>>,
     words: Retained<NSTextField>,
     shown: Option<Shown>,
@@ -64,13 +63,13 @@ impl Bubble {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
                 | NSWindowCollectionBehavior::Stationary,
         );
-        let black = NSColor::colorWithSRGBRed_green_blue_alpha(0.07, 0.07, 0.08, 0.96);
+        let black = NSColor::colorWithSRGBRed_green_blue_alpha(0.04, 0.04, 0.04, 0.96);
         let back = filled(mtm, &black, HIGH / 2.0);
         panel.setContentView(Some(&back));
-        let green = NSColor::colorWithSRGBRed_green_blue_alpha(0.2, 0.83, 0.6, 1.0);
+        let white = NSColor::colorWithSRGBRed_green_blue_alpha(0.98, 0.98, 0.98, 1.0);
         let bars: Vec<_> = BARS
             .iter()
-            .map(|_| filled(mtm, &green, BAR / 2.0))
+            .map(|_| filled(mtm, &white, BAR / 2.0))
             .collect();
         let words = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         words.setFont(Some(&NSFont::systemFontOfSize(16.0)));
@@ -81,7 +80,6 @@ impl Bubble {
         back.addSubview(&words);
         Self {
             panel,
-            back,
             bars,
             words,
             shown: None,
@@ -163,24 +161,4 @@ impl Bubble {
         self.panel.setFrame_display(frame, true);
         self.panel.invalidateShadow();
     }
-
-    /// A picture of it, to look at while building.
-    #[cfg(debug_assertions)]
-    pub fn picture(&self) -> Vec<u8> {
-        picture_of(&self.back)
-    }
-}
-
-#[cfg(debug_assertions)]
-pub fn picture_of(view: &objc2_app_kit::NSView) -> Vec<u8> {
-    use objc2_app_kit::NSBitmapImageFileType;
-    use objc2_foundation::NSDictionary;
-    let area = view.bounds();
-    let picture = view.bitmapImageRepForCachingDisplayInRect(area).unwrap();
-    view.cacheDisplayInRect_toBitmapImageRep(area, &picture);
-    // SAFETY: no properties are given.
-    let made = unsafe {
-        picture.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-    };
-    made.unwrap().to_vec()
 }

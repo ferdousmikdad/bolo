@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf, process::Command};
 
 use block2::RcBlock;
 use objc2::{
-    MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send,
+    MainThreadMarker, MainThreadOnly, class, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
@@ -16,7 +16,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSBundle, NSSize, NSString, ns_string};
 
 use super::{Mac, SHORTCUTS, home, shortcut_name, with, write};
-use crate::mic;
+use crate::{mic, settings::Settings};
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
@@ -41,61 +41,35 @@ define_class!(
     impl Target {
         #[unsafe(method(turn:))]
         fn turn(&self, _: &AnyObject) {
-            with(|mac| {
-                mac.app.settings.on = !mac.app.settings.on;
-                mac.save();
-                mac.menu.look(mac.app.settings.on);
-                mac.window.refresh(&mac.app);
-            });
+            choose(|settings| settings.on = !settings.on);
         }
 
         #[unsafe(method(shortcut:))]
         fn shortcut(&self, item: &NSMenuItem) {
-            let name = word(item);
-            with(|mac| {
-                mac.app.settings.shortcut = name;
-                mac.save();
-                mac.window.refresh(&mac.app);
-            });
+            choose(|settings| settings.shortcut = word(item));
         }
 
         #[unsafe(method(microphone:))]
         fn microphone(&self, item: &NSMenuItem) {
-            let name = word(item);
-            with(|mac| {
-                mac.app.settings.microphone = name;
-                mac.save();
-                mac.window.refresh(&mac.app);
-            });
+            choose(|settings| settings.microphone = word(item));
         }
 
         #[unsafe(method(copyLast:))]
         fn copy_last(&self, _: &AnyObject) {
-            with(|mac| {
-                let board = NSPasteboard::generalPasteboard();
-                board.clearContents();
-                // SAFETY: a name macOS gives.
-                let kind = unsafe { NSPasteboardTypeString };
-                board.setString_forType(&NSString::from_str(&mac.app.last), kind);
-            });
+            if let Some(words) = with(|mac| mac.app.last().to_owned()) {
+                copy(&words);
+            }
         }
 
         #[unsafe(method(start:))]
         fn start(&self, _: &AnyObject) {
             start_with_computer(!starts_with_computer());
-            with(|mac| mac.window.refresh(&mac.app));
+            with(|mac| mac.refresh());
         }
 
         #[unsafe(method(open:))]
         fn open(&self, _: &AnyObject) {
-            with(|mac| mac.window.open(&mac.app));
-        }
-
-        #[unsafe(method(allowNext:))]
-        fn allow_next(&self, _: &AnyObject) {
-            if let Some((_, page)) = missing() {
-                allow(page);
-            }
+            with(|mac| mac.open(self.mtm()));
         }
 
         #[unsafe(method(allow:))]
@@ -110,18 +84,37 @@ define_class!(
     }
 );
 
+fn choose(what: impl FnOnce(&mut Settings)) {
+    with(|mac| {
+        what(&mut mac.app.settings);
+        mac.app.save();
+        mac.refresh();
+    });
+}
+
+pub fn copy(words: &str) {
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    // SAFETY: a name macOS gives.
+    let kind = unsafe { NSPasteboardTypeString };
+    board.setString_forType(&NSString::from_str(words), kind);
+}
+
+pub fn allow_next() {
+    if let Some((_, page)) = missing() {
+        allow(page);
+    }
+}
+
 /// What is not allowed yet, and its page in System Settings.
 pub fn missing() -> Option<(&'static str, &'static str)> {
     if !write::allowed() {
         Some((
-            "Not allowed to write yet (Accessibility).",
+            "Bolo cannot write in other apps yet.",
             "Privacy_Accessibility",
         ))
     } else if microphone_refused() {
-        Some((
-            "Not allowed to hear yet (Microphone).",
-            "Privacy_Microphone",
-        ))
+        Some(("Bolo cannot hear you yet.", "Privacy_Microphone"))
     } else {
         None
     }
@@ -165,6 +158,8 @@ impl Menu {
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         item.setMenu(Some(&menu));
+        let application = NSApplication::sharedApplication(mtm);
+        application.setMainMenu(Some(&at_the_top(mtm)));
         let pictures = ["menu", "menu-on"].map(|name| {
             let picture = NSImage::imageNamed(&NSString::from_str(name))?;
             picture.setSize(NSSize::new(18.0, 18.0));
@@ -180,11 +175,6 @@ impl Menu {
         };
         this.draw(mtm);
         this
-    }
-
-    pub fn target(&self) -> Retained<AnyObject> {
-        let object: &AnyObject = &self.target;
-        object.retain()
     }
 
     fn draw(&self, mtm: MainThreadMarker) {
@@ -211,6 +201,57 @@ impl Menu {
             button.setAppearsDisabled(!on);
         }
     }
+}
+
+/// The menu at the top of the screen. Without it Copy, Paste and Undo do not
+/// work in the window.
+fn at_the_top(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let all = NSMenu::new(mtm);
+    type Item = (&'static str, Sel, &'static str);
+    let groups: [(&str, &[Item]); 3] = [
+        (
+            "Bolo",
+            &[
+                ("Hide Bolo", sel!(hide:), "h"),
+                ("Quit Bolo", sel!(terminate:), "q"),
+            ],
+        ),
+        (
+            "Edit",
+            &[
+                ("Undo", sel!(undo:), "z"),
+                ("Redo", sel!(redo:), "Z"),
+                ("Cut", sel!(cut:), "x"),
+                ("Copy", sel!(copy:), "c"),
+                ("Paste", sel!(paste:), "v"),
+                ("Select All", sel!(selectAll:), "a"),
+            ],
+        ),
+        (
+            "Window",
+            &[
+                ("Minimize", sel!(performMiniaturize:), "m"),
+                ("Close", sel!(performClose:), "w"),
+            ],
+        ),
+    ];
+    for (title, items) in groups {
+        let group = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        for (title, action, key) in items {
+            // SAFETY: macOS finds who does each of these.
+            unsafe {
+                group.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(title),
+                    Some(*action),
+                    &NSString::from_str(key),
+                );
+            }
+        }
+        let item = NSMenuItem::new(mtm);
+        item.setSubmenu(Some(&group));
+        all.addItem(&item);
+    }
+    all
 }
 
 fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
@@ -292,7 +333,7 @@ fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
         );
     }
     more.setSubmenu(Some(&list));
-    let copy = (!mac.app.last.is_empty()).then_some(sel!(copyLast:));
+    let copy = (!mac.app.last().is_empty()).then_some(sel!(copyLast:));
     add(menu, "Copy last words", copy, "", false);
     let starts = starts_with_computer();
     add(

@@ -1,0 +1,179 @@
+//! What the window shows and what the user does there. The window is one page,
+//! `page.html`, the same on every system; this is what goes to it and comes
+//! from it.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    app::App,
+    languages::{ALL, AUTO, QUIET, needs},
+    store::{List, Note},
+};
+
+pub const HTML: &str = include_str!("page.html");
+
+/// What the user did.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+pub enum Ask {
+    /// The page is there and wants to know everything.
+    Ready,
+    Speak,
+    /// Done speaking.
+    End,
+    /// Throw away what is said now.
+    Cancel,
+    Language {
+        code: String,
+    },
+    /// Bring this language.
+    Get {
+        code: String,
+    },
+    Remove {
+        code: String,
+    },
+    Add {
+        list: List,
+        text: String,
+    },
+    Edit {
+        list: List,
+        id: u64,
+        text: String,
+    },
+    Delete {
+        list: List,
+        id: u64,
+    },
+    Restore {
+        list: List,
+        place: usize,
+        note: Note,
+    },
+    /// The missing language is not wanted.
+    Forget,
+    On,
+    Shortcut {
+        name: String,
+    },
+    Microphone {
+        name: String,
+    },
+    Look {
+        name: String,
+    },
+    #[serde(untagged)]
+    System(System),
+}
+
+/// What only the system can do.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(tag = "do", rename_all = "lowercase")]
+pub enum System {
+    Copy {
+        text: String,
+    },
+    /// Start with the computer, or not any more.
+    Start,
+    /// Show where it is allowed.
+    Allow,
+    /// Move the window with the mouse.
+    Drag,
+    Quit,
+}
+
+/// What only the system knows.
+pub struct Around {
+    pub name: &'static str,
+    pub shortcuts: Vec<(&'static str, &'static str)>,
+    pub starts: bool,
+    /// What is not allowed yet.
+    pub missing: Option<&'static str>,
+}
+
+/// Everything but the notes.
+pub fn choices(app: &App, around: &Around) -> Value {
+    let settings = &app.settings;
+    json!({
+        "system": around.name,
+        "language": settings.language,
+        "on": settings.on,
+        "shortcut": settings.shortcut,
+        "shortcuts": around.shortcuts,
+        "microphone": settings.microphone,
+        "microphones": crate::mic::all(),
+        "look": settings.look,
+        "starts": around.starts,
+        "missing": around.missing,
+    })
+}
+
+pub fn all(app: &App, around: &Around) -> Value {
+    let size = |code: &str| {
+        // What every language needs is small, and comes once.
+        let files = needs(code).into_iter().filter(|file| **file != QUIET);
+        let sum: u64 = files.map(|file| file.size).sum();
+        sum.div_ceil(1_000_000)
+    };
+    let language = |code: &str, name: &str, own: &str, file: &str| json!({ "code": code, "name": name, "own": own, "size": size(code), "file": file });
+    let mut languages = vec![language(AUTO, "Auto", "Finds out what you speak", "")];
+    languages.extend(
+        ALL.iter()
+            .map(|one| language(one.code, one.name, one.own, one.file().name)),
+    );
+    json!({
+        "languages": languages,
+        "said": app.store.said,
+        "kept": app.store.kept,
+        "choices": choices(app, around),
+    })
+}
+
+/// What changes from moment to moment.
+pub fn live(app: &App) -> Value {
+    let codes = || ALL.iter().map(|one| one.code).chain([AUTO]);
+    let here: Vec<&str> = codes().filter(|code| app.shelf.ready(code)).collect();
+    let coming: serde_json::Map<String, Value> = codes()
+        .filter_map(|code| Some((code.to_owned(), app.shelf.percent(code)?.into())))
+        .collect();
+    let (hears, words, level) = app.hearing();
+    json!({
+        "hears": hears,
+        "ends": app.ends(),
+        "words": words,
+        "level": (level * 50.0).round() / 50.0,
+        "note": app.noted(),
+        "waits": app.waits.map(|one| one.code),
+        "here": here,
+        "coming": coming,
+        "failed": app.shelf.failed(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_page_says_is_understood() {
+        let ask = |text: &str| serde_json::from_str::<Ask>(text);
+        assert!(matches!(ask(r#"{"do":"speak"}"#), Ok(Ask::Speak)));
+        assert!(matches!(
+            ask(r#"{"do":"edit","list":"kept","id":5,"text":"a"}"#),
+            Ok(Ask::Edit {
+                list: List::Kept,
+                id: 5,
+                ..
+            })
+        ));
+        let copy = ask(r#"{"do":"copy","text":"আমি"}"#);
+        assert!(matches!(copy, Ok(Ask::System(System::Copy { text })) if text == "আমি"));
+        assert!(matches!(
+            ask(r#"{"do":"quit"}"#),
+            Ok(Ask::System(System::Quit))
+        ));
+        assert!(ask(r#"{"do":"other"}"#).is_err());
+    }
+}

@@ -26,7 +26,7 @@ define_class!(
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn opened_again(&self, _: &NSApplication, _: bool) -> bool {
-            super::opened_again();
+            super::opened_again(self.mtm());
             false
         }
     }

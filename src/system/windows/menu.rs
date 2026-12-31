@@ -37,6 +37,7 @@ const TURN: usize = 1;
 const COPY: usize = 2;
 const START: usize = 3;
 const QUIT: usize = 4;
+const OPEN: usize = 5;
 const SHORTCUT: usize = 100;
 const MICROPHONE: usize = 200;
 
@@ -115,7 +116,7 @@ fn add(menu: HMENU, id: usize, title: &str, on: bool, can: bool) {
 
 pub fn open(window: HWND) {
     let microphones = mic::all();
-    let Some((settings, last)) = with(|win| (win.app.settings.clone(), win.app.last.clone()))
+    let Some((settings, last)) = with(|win| (win.app.settings.clone(), win.app.last().to_owned()))
     else {
         return;
     };
@@ -126,6 +127,7 @@ pub fn open(window: HWND) {
         let line = || AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add(menu, 0, &format!("Hold {keys} and speak"), false, false);
         line();
+        add(menu, OPEN, "Open Bolo", false, true);
         add(menu, TURN, "On", settings.on, true);
         let list = CreatePopupMenu();
         for (i, (_, title)) in SHORTCUTS.iter().enumerate() {
@@ -176,12 +178,16 @@ pub fn open(window: HWND) {
         TURN => {
             with(|win| {
                 win.app.settings.on = !win.app.settings.on;
-                win.save();
-                win.icon.look(false, win.app.settings.on);
+                win.app.save();
+                win.refresh();
             });
         }
+        OPEN => super::open(),
         COPY => copy(window, &last),
-        START => start_with_computer(!starts_with_computer()),
+        START => {
+            start_with_computer(!starts_with_computer());
+            with(super::Win::refresh);
+        }
         // SAFETY: our own window.
         QUIT => unsafe {
             DestroyWindow(window);
@@ -193,14 +199,16 @@ pub fn open(window: HWND) {
                 .map(|(_, id)| id.clone());
             with(|win| {
                 win.app.settings.microphone = id.unwrap_or_default();
-                win.save();
+                win.app.save();
+                win.refresh();
             });
         }
         SHORTCUT.. => {
             if let Some((name, _)) = SHORTCUTS.get(chosen - SHORTCUT) {
                 with(|win| {
                     win.app.settings.shortcut = (*name).into();
-                    win.save();
+                    win.app.save();
+                    win.refresh();
                 });
             }
         }
@@ -208,7 +216,7 @@ pub fn open(window: HWND) {
     }
 }
 
-fn copy(window: HWND, words: &str) {
+pub fn copy(window: HWND, words: &str) {
     const UNICODE_TEXT: u32 = 13;
     let words = wide(words);
     // SAFETY: the memory is as long as the words, and Windows owns it once
@@ -255,7 +263,7 @@ pub fn starts_with_computer() -> bool {
 
 pub fn start_with_computer(on: bool) {
     let (key, name) = (wide(RUN), wide("Bolo"));
-    let path = format!("\"{}\"", folder().join("bolo.exe").display());
+    let path = format!("\"{}\" --quiet", folder().join("bolo.exe").display());
     let path = wide(&path);
     // SAFETY: names and value live through the calls.
     unsafe {

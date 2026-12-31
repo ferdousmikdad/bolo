@@ -1,314 +1,269 @@
-//! The model that turns Bangla speech into words, through sherpa-onnx's own
-//! library. All of it on this computer.
+//! Speech to words with tinyasr. All of it on this computer.
 
-use std::{
-    ffi::{CStr, CString, c_char, c_float, c_int, c_void},
-    path::Path,
-    ptr::null,
+use tinyasr::{Event, Models, Options, Session, Transcription, Word, lid};
+
+use crate::{
+    languages::{ALL, File, Language, QUIET, WHICH, find},
+    shelf::Shelf,
+    steady::Steady,
 };
 
-use crate::system::Library;
+const BROKEN: &str = "The language cannot be read. Remove it in the list and get it again.";
+/// Surer than this that it is a language that is not here.
+const SURE: f32 = 0.5;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Transducer {
-    encoder: *const c_char,
-    decoder: *const c_char,
-    joiner: *const c_char,
+/// What is in memory.
+pub struct Voice {
+    shelf: Shelf,
+    models: Option<(&'static File, Models)>,
+    which: Option<lid::Model>,
 }
 
-/// As in `c-api.h` of sherpa-onnx 2.0.4. What is not used stays empty.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Model {
-    transducer: Transducer,
-    paraformer: [*const c_char; 2],
-    zipformer2_ctc: *const c_char,
-    tokens: *const c_char,
-    num_threads: i32,
-    provider: *const c_char,
-    debug: i32,
-    model_type: *const c_char,
-    modeling_unit: *const c_char,
-    bpe_vocab: *const c_char,
-    tokens_buf: *const c_char,
-    tokens_buf_size: i32,
-    nemo_ctc: *const c_char,
-    t_one_ctc: *const c_char,
-    kaldi: *const c_char,
+/// The language of a piece of sound.
+#[derive(Debug, PartialEq)]
+pub enum Which {
+    Here(&'static Language),
+    /// It sounds like this one, which did not come down yet.
+    Missing(&'static Language),
+    /// Nobody speaks.
+    None,
 }
-
-#[repr(C)]
-struct Config {
-    sample_rate: i32,
-    feature_dim: i32,
-    model: Model,
-    decoding_method: *const c_char,
-    max_active_paths: i32,
-    enable_endpoint: i32,
-    rules: [c_float; 3],
-    hotwords_file: *const c_char,
-    hotwords_score: c_float,
-    fst_graph: *const c_char,
-    fst_max_active: i32,
-    rule_fsts: *const c_char,
-    rule_fars: *const c_char,
-    blank_penalty: c_float,
-    hotwords_buf: *const c_char,
-    hotwords_buf_size: i32,
-    homophones: [*const c_char; 3],
-}
-
-/// The beginning of the result; only the text is read.
-#[repr(C)]
-struct Said {
-    text: *const c_char,
-}
-
-type Ptr = *const c_void;
-
-struct Calls {
-    create: unsafe extern "C" fn(*const Config) -> Ptr,
-    destroy: unsafe extern "C" fn(Ptr),
-    stream: unsafe extern "C" fn(Ptr) -> Ptr,
-    end_stream: unsafe extern "C" fn(Ptr),
-    accept: unsafe extern "C" fn(Ptr, i32, *const c_float, i32),
-    ready: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
-    decode: unsafe extern "C" fn(Ptr, Ptr),
-    result: unsafe extern "C" fn(Ptr, Ptr) -> *const Said,
-    end_result: unsafe extern "C" fn(*const Said),
-    finished: unsafe extern "C" fn(Ptr),
-}
-
-/// The library, loaded once and kept until the program ends.
-pub struct Voice(Calls);
 
 impl Voice {
-    #[allow(clippy::missing_transmute_annotations)]
-    pub fn load(libraries: &Path) -> Result<Self, String> {
-        let library = Library::load(libraries)?;
-        // SAFETY: each name has the form given above in this version.
-        unsafe {
-            use std::mem::transmute;
-            Ok(Self(Calls {
-                create: transmute::<Ptr, _>(library.find(c"SherpaOnnxCreateOnlineRecognizer")?),
-                destroy: transmute::<Ptr, _>(library.find(c"SherpaOnnxDestroyOnlineRecognizer")?),
-                stream: transmute::<Ptr, _>(library.find(c"SherpaOnnxCreateOnlineStream")?),
-                end_stream: transmute::<Ptr, _>(library.find(c"SherpaOnnxDestroyOnlineStream")?),
-                accept: transmute::<Ptr, _>(library.find(c"SherpaOnnxOnlineStreamAcceptWaveform")?),
-                ready: transmute::<Ptr, _>(library.find(c"SherpaOnnxIsOnlineStreamReady")?),
-                decode: transmute::<Ptr, _>(library.find(c"SherpaOnnxDecodeOnlineStream")?),
-                result: transmute::<Ptr, _>(library.find(c"SherpaOnnxGetOnlineStreamResult")?),
-                end_result: transmute::<Ptr, _>(
-                    library.find(c"SherpaOnnxDestroyOnlineRecognizerResult")?,
-                ),
-                finished: transmute::<Ptr, _>(
-                    library.find(c"SherpaOnnxOnlineStreamInputFinished")?,
-                ),
-            }))
+    pub fn new(shelf: Shelf) -> Self {
+        Self {
+            shelf,
+            models: None,
+            which: None,
         }
     }
 
-    /// Reads the model into memory: about a second.
-    pub fn engine(&self, model: &Path) -> Result<Engine<'_>, String> {
-        const BROKEN: &str = "The voice model is missing. Install Bolo again.";
-        let tokens = std::fs::read(model.join("tokens.txt")).map_err(|_| BROKEN)?;
-        for name in ["encoder.onnx", "decoder.onnx", "joiner.onnx"] {
-            if !model.join(name).is_file() {
-                return Err(BROKEN.into());
-            }
+    pub fn forget(&mut self) {
+        self.models = None;
+        self.which = None;
+    }
+
+    /// Reads the language into memory, when it is not there: a fifth of a
+    /// second.
+    pub fn models(&mut self, language: &Language) -> Result<&Models, String> {
+        let file = language.file();
+        if self.models.as_ref().is_none_or(|(old, _)| *old != file) {
+            self.models = None;
+            let (asr, quiet) = (self.shelf.path(file), self.shelf.path(&QUIET));
+            let mut models = Models::load_file(asr, quiet).map_err(|_| BROKEN)?;
+            models.set_threads(threads());
+            self.models = Some((file, models));
         }
-        // Short names from inside the folder: its own path may have letters
-        // that the library does not read on Windows.
-        std::env::set_current_dir(model).map_err(|_| BROKEN)?;
-        let size = i32::try_from(tokens.len()).map_err(|_| BROKEN)?;
-        let tokens = CString::new(tokens).map_err(|_| BROKEN)?;
-        let empty = c"".as_ptr();
-        let config = Config {
-            sample_rate: 16_000,
-            feature_dim: 80,
-            model: Model {
-                transducer: Transducer {
-                    encoder: c"encoder.onnx".as_ptr(),
-                    decoder: c"decoder.onnx".as_ptr(),
-                    joiner: c"joiner.onnx".as_ptr(),
-                },
-                paraformer: [empty; 2],
-                zipformer2_ctc: empty,
-                tokens: empty,
-                num_threads: 2,
-                provider: c"cpu".as_ptr(),
-                debug: 0,
-                model_type: empty,
-                modeling_unit: empty,
-                bpe_vocab: empty,
-                tokens_buf: tokens.as_ptr(),
-                tokens_buf_size: size,
-                nemo_ctc: empty,
-                t_one_ctc: empty,
-                kaldi: empty,
-            },
-            // This way only adds words and never changes one: what is written
-            // while the user speaks can stay.
-            decoding_method: c"greedy_search".as_ptr(),
-            max_active_paths: 4,
-            enable_endpoint: 0,
-            rules: [0.0; 3],
-            hotwords_file: empty,
-            hotwords_score: 0.0,
-            fst_graph: empty,
-            fst_max_active: 0,
-            rule_fsts: empty,
-            rule_fars: empty,
-            blank_penalty: 0.0,
-            hotwords_buf: null(),
-            hotwords_buf_size: 0,
-            homophones: [empty; 3],
+        Ok(&self.models.as_ref().ok_or(BROKEN)?.1)
+    }
+
+    fn detector(&mut self) -> Result<&lid::Model, String> {
+        if self.which.is_none() {
+            let read = |file| std::fs::read(self.shelf.path(file)).map_err(|_| BROKEN);
+            let mut which = lid::Model::from_bytes(&read(&WHICH)?).map_err(|_| BROKEN)?;
+            which.set_vad(&read(&QUIET)?).map_err(|_| BROKEN)?;
+            which.set_threads(threads());
+            self.which = Some(which);
+        }
+        Ok(self.which.as_ref().ok_or(BROKEN)?)
+    }
+
+    /// Seconds of speech in this sound, without the quiet.
+    pub fn speech(&mut self, sound: &[f32]) -> Result<f32, String> {
+        let ranges = self.detector()?.speech_ranges(sound).unwrap_or_default();
+        let count: usize = ranges.iter().map(|(from, to)| to - from).sum();
+        Ok(count as f32 / 16_000.0)
+    }
+
+    pub fn which(&mut self, sound: &[f32]) -> Result<Which, String> {
+        let here: Vec<&str> = ALL
+            .iter()
+            .filter(|one| self.shelf.has(one.file()))
+            .map(|one| one.code)
+            .collect();
+        let all: Vec<&str> = ALL.iter().map(|one| one.code).collect();
+        let detector = self.detector()?;
+        let Some((code, sure)) = detector.detect(sound, &all) else {
+            return Ok(Which::None);
         };
-        // SAFETY: every text lives through the call, which copies them.
-        let engine = unsafe { (self.0.create)(&config) };
-        if engine.is_null() {
-            return Err(BROKEN.into());
+        let found = find(&code).ok_or(BROKEN)?;
+        if here.contains(&found.code) {
+            return Ok(Which::Here(found));
         }
-        Ok(Engine {
-            calls: &self.0,
-            engine,
-        })
-    }
-}
-
-/// The model in memory.
-pub struct Engine<'a> {
-    calls: &'a Calls,
-    engine: Ptr,
-}
-
-impl Engine<'_> {
-    pub fn listen(&self) -> Listen<'_> {
-        Listen {
-            engine: self,
-            // SAFETY: the engine lives as long as what it gives.
-            stream: unsafe { (self.calls.stream)(self.engine) },
+        // Not sure: then it is rather one of those the user has.
+        if sure < SURE
+            && !here.is_empty()
+            && let Some((code, _)) = detector.detect(sound, &here)
+        {
+            return Ok(Which::Here(find(&code).ok_or(BROKEN)?));
         }
+        Ok(Which::Missing(found))
+    }
+
+    /// All the words of a sound that ended.
+    pub fn whole(&mut self, language: &Language, sound: &[f32]) -> Result<String, String> {
+        let models = self.models(language)?;
+        let mut all = Transcription::new(models, language.code, 0)?;
+        all.push(sound);
+        all.finish();
+        let words: String = all.flatten().map(|word| written(&word)).collect();
+        Ok(words.trim().to_owned())
     }
 }
 
-impl Drop for Engine<'_> {
-    fn drop(&mut self) {
-        // SAFETY: made by the library, and no stream of it is left.
-        unsafe { (self.calls.destroy)(self.engine) }
+/// More than the fast cores make it slower.
+fn threads() -> usize {
+    let all = std::thread::available_parallelism().map_or(2, usize::from);
+    (all / 2).clamp(1, 4)
+}
+
+/// With its space before it, where there is one.
+fn written(word: &Word) -> String {
+    if word.join {
+        word.text.clone()
+    } else {
+        format!(" {}", word.text)
     }
+}
+
+fn all(words: &[Word]) -> Vec<String> {
+    words.iter().map(written).collect()
 }
 
 /// One time of speaking.
 pub struct Listen<'a> {
-    engine: &'a Engine<'a>,
-    stream: Ptr,
+    session: Session<'a>,
+    steady: Steady,
+    /// The sentences that ended.
+    sure: String,
+    /// The words that may still change.
+    open: String,
 }
 
-impl Listen<'_> {
-    /// One channel, at any rate.
-    pub fn hear(&mut self, sound: &[f32], rate: u32) {
-        let (Ok(rate), Ok(count)) = (i32::try_from(rate), i32::try_from(sound.len())) else {
-            return;
-        };
-        // SAFETY: the sound is read during the call only.
-        unsafe { (self.engine.calls.accept)(self.stream, rate, sound.as_ptr(), count) };
-        self.work();
+impl<'a> Listen<'a> {
+    pub fn new(models: &'a Models, language: &Language) -> Result<Self, String> {
+        Ok(Self {
+            session: Session::new(models, language.code, Options::default())?,
+            steady: Steady::default(),
+            sure: String::new(),
+            open: String::new(),
+        })
     }
 
-    fn work(&mut self) {
-        let (calls, engine) = (self.engine.calls, self.engine.engine);
-        // SAFETY: both were made by the library and live.
-        unsafe {
-            while (calls.ready)(engine, self.stream) != 0 {
-                (calls.decode)(engine, self.stream);
+    /// One channel, 16,000 a second.
+    pub fn hear(&mut self, sound: &[f32]) {
+        let events = self.session.push(sound);
+        self.take(events);
+    }
+
+    pub fn end(&mut self) {
+        let events = self.session.finish();
+        self.take(events);
+        self.open.clear();
+    }
+
+    fn take(&mut self, events: Vec<Event>) {
+        for event in events {
+            match event {
+                Event::Commit(words) => {
+                    let words = all(&words);
+                    self.steady.sure(&words);
+                    self.sure.extend(words);
+                    self.open.clear();
+                }
+                Event::Partial { open, tail } => {
+                    let open = all(&open);
+                    self.open = open.concat() + &all(&tail).concat();
+                    self.steady.open(open);
+                }
+                _ => {}
             }
         }
     }
 
-    /// The words up to now.
+    /// As good as it is known now.
     pub fn words(&self) -> String {
-        let calls = self.engine.calls;
-        // SAFETY: the result is copied before it is given back.
-        unsafe {
-            let said = (calls.result)(self.engine.engine, self.stream);
-            if said.is_null() {
-                return String::new();
-            }
-            let text = if (*said).text.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr((*said).text).to_string_lossy().into_owned()
-            };
-            (calls.end_result)(said);
-            tidy(&text)
-        }
+        format!("{}{}", self.sure, self.open).trim().to_owned()
     }
 
-    /// No more comes. A little quiet at the end lets the last word be heard.
-    pub fn end(mut self, rate: u32) -> String {
-        self.hear(&vec![0.0; rate as usize * 7 / 10], rate);
-        // SAFETY: as above.
-        unsafe { (self.engine.calls.finished)(self.stream) };
-        self.work();
-        self.words()
+    /// What can be written already. It only grows.
+    pub fn steady(&self) -> &str {
+        self.steady.out.trim_start()
     }
-}
-
-impl Drop for Listen<'_> {
-    fn drop(&mut self) {
-        // SAFETY: made by the library.
-        unsafe { (self.engine.calls.end_stream)(self.stream) }
-    }
-}
-
-fn tidy(text: &str) -> String {
-    let text = text.replace("<unk>", " ");
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::*;
-    use crate::wav;
+    use crate::{languages::needs, sixteen::Sixteen, wav};
 
     fn root() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
 
-    #[test]
-    fn it_hears_bangla_also_in_small_pieces() {
-        let voice = Voice::load(&crate::system::places().libraries).unwrap();
-        let engine = voice.engine(&crate::system::places().model).unwrap();
-        for (file, has) in [("0.wav", "ঘণ্টায় টুইট করছেন"), ("1.wav", "তোমার দেশের জন্য")]
-        {
-            let (sound, rate) = wav::read(&root().join("tests/sound").join(file)).unwrap();
-            let mut listen = engine.listen();
-            let (mut live, mut before) = (0, String::new());
-            for piece in sound.chunks(480) {
-                listen.hear(piece, rate);
-                let words = listen.words();
-                assert!(words.starts_with(&before), "{before} became {words}");
-                live = live.max(words.chars().count());
-                before = words;
+    fn sound(file: &str) -> Vec<f32> {
+        let (sound, rate) = wav::read(&root().join("tests/sound").join(file)).unwrap();
+        Sixteen::new(rate).take(&sound)
+    }
+
+    /// The first time it takes them from the internet.
+    fn voice(folder: PathBuf, codes: &[&str]) -> Voice {
+        let shelf = Shelf::new(folder);
+        for file in codes.iter().flat_map(|code| needs(code)) {
+            if !shelf.has(file) {
+                shelf.bring(file).unwrap();
             }
-            let words = listen.end(rate);
-            println!("{words}");
-            assert!(words.starts_with(&before), "{before} became {words}");
-            // The model may write য় in one sign or two.
-            let plain = |text: &str| text.replace("\u{9af}\u{9bc}", "\u{9df}");
-            assert!(plain(&words).contains(&plain(has)), "{words}");
-            assert!(live > 20, "nothing was shown while speaking");
         }
-        // Quiet gives nothing.
-        let mut listen = engine.listen();
-        listen.hear(&vec![0.0; 32_000], 16_000);
-        assert_eq!(listen.end(16_000), "");
+        Voice::new(shelf)
     }
 
     #[test]
-    fn words_are_tidy() {
-        assert_eq!(tidy("  আমি <unk>  ভালো "), "আমি ভালো");
+    fn it_hears_while_one_speaks_and_after() {
+        let mut voice = voice(root().join("target/languages"), &["bn", "en", "auto"]);
+        for (file, code, has) in [
+            ("0.wav", "bn", "ঘণ্টায় টুইট করছেন"),
+            ("1.wav", "bn", "তোমার দেশের জন্য"),
+            ("2.wav", "en", "what you can do for your country"),
+        ] {
+            let (sound, language) = (sound(file), find(code).unwrap());
+            assert_eq!(voice.which(&sound), Ok(Which::Here(language)));
+            let whole = voice.whole(language, &sound).unwrap();
+            let mut listen = Listen::new(voice.models(language).unwrap(), language).unwrap();
+            let mut before = String::new();
+            for piece in sound.chunks(480) {
+                listen.hear(piece);
+                assert!(listen.steady().starts_with(&before));
+                before = listen.steady().to_owned();
+            }
+            println!("steady: {before}");
+            assert!(
+                before.chars().count() > 20,
+                "nothing was written while speaking"
+            );
+            listen.end();
+            let words = listen.words();
+            println!(
+                "words:  {words}\nout:    {}\nwhole:  {whole}",
+                listen.steady()
+            );
+            // The model may write য় in one sign or two.
+            let plain = |text: &str| text.replace("\u{9af}\u{9bc}", "\u{9df}");
+            assert!(plain(&words).contains(&plain(has)), "{words}");
+            assert!(plain(&whole).contains(&plain(has)), "{whole}");
+            assert!(listen.steady().starts_with(&before));
+            let count = |text: &str| text.split(' ').count();
+            assert!(count(listen.steady()).abs_diff(count(&words)) <= 1);
+        }
+        assert_eq!(voice.which(&[0.0; 32_000]), Ok(Which::None));
+    }
+
+    #[test]
+    fn a_language_that_is_not_here_is_named() {
+        let mut voice = voice(root().join("target/languages-auto"), &["auto"]);
+        let bangla = find("bn").unwrap();
+        assert_eq!(voice.which(&sound("1.wav")), Ok(Which::Missing(bangla)));
+        assert!(voice.whole(bangla, &sound("1.wav")).is_err());
     }
 }
