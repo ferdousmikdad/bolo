@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bolo: speak Bangla and it is written</title>
+<meta name="description" content="Hold a key and speak Bangla. Bolo writes it where your cursor is, in any app. Free, for Mac and Windows, and it works without internet.">
+<link rel="canonical" href="https://bolo.ferdousmikdad.com/">
+<meta property="og:title" content="Bolo: speak Bangla and it is written">
+<meta property="og:description" content="Hold a key and speak Bangla. Bolo writes it where your cursor is. Free, for Mac and Windows.">
+<meta property="og:url" content="https://bolo.ferdousmikdad.com/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://bolo.ferdousmikdad.com/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Bangla:wght@400;600&family=Inter:opsz,wght@14..32,400..500&display=swap">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main class="hero">
+  <img class="logo" src="/icon.svg" width="92" height="92" alt="Bolo">
+  <h1>Speak Bangla, and Bolo writes it <span>right where your cursor is.</span></h1>
+
+  <div class="try" id="try" data-state="idle">
+    <textarea id="words" rows="1" readonly lang="bn" aria-label="What you say is written here" placeholder="Click and speak Bangla"></textarea>
+    <button id="speak" type="button">Try it</button>
+  </div>
+  <p class="note" id="note" role="status">The first try downloads the voice model, about 110 MB. Your voice stays on your device.</p>
+
+  <a class="download" id="first" href="/download/Bolo.dmg" data-for="mac">Download for macOS</a>
+  <a class="other" id="second" href="/download/Bolo-Setup.exe" data-for="windows">Download for Windows</a>
+  <p class="note open" id="open" role="status" hidden></p>
+</main>
+
+<footer>
+  <div class="inside">
+    <p class="lead">Hold a key. Speak.<br>Let go.</p>
+    <p class="mark" lang="bn">বলো</p>
+    <nav aria-label="Footer">
+      <div><a href="/download/Bolo.dmg">Bolo for macOS</a><a href="/download/Bolo-Setup.exe">Bolo for Windows</a></div>
+      <div><span>macOS 13 or later</span><span>Windows 10 or 11, 64-bit</span></div>
+      <div><a href="/licenses.txt">Licenses</a><a href="https://ferdousmikdad.com">ferdousmikdad.com</a></div>
+    </nav>
+    <p class="copy">© 2026 Ferdous Mikdad · Version @VERSION@</p>
+  </div>
+</footer>
+</body>
+</html>
