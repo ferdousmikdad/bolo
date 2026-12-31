@@ -14,7 +14,7 @@ use windows_sys::Win32::{
             BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC,
             CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DT_CALCRECT,
             DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-            FillRect, GetDC, GetMonitorInfoW, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+            FillRect, GetDC, GetMonitorInfoW, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST,
             MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
             SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
         },
@@ -85,6 +85,25 @@ unsafe extern "system" fn message(window: HWND, kind: u32, w: WPARAM, l: LPARAM)
     }
 }
 
+/// One line of text, drawn or measured. Beside the bars there is often none:
+/// then Windows is not asked, as it may look at the first letter even when it
+/// is told that there are no letters, and an empty list points nowhere.
+fn text(on: HDC, words: &[u16], place: &mut RECT, how: u32) {
+    if words.is_empty() {
+        return;
+    }
+    // SAFETY: the letters and their number are right.
+    unsafe {
+        DrawTextW(
+            on,
+            words.as_ptr(),
+            words.len() as i32,
+            place,
+            DT_SINGLELINE | DT_NOPREFIX | how,
+        )
+    };
+}
+
 fn draw(window: HWND, paint: Option<&Paint>) {
     // SAFETY: everything made here is used and given back here.
     unsafe {
@@ -124,13 +143,7 @@ fn draw(window: HWND, paint: Option<&Paint>) {
             SetBkMode(ours, TRANSPARENT as i32);
             SetTextColor(ours, WHITE);
             let mut place = RECT { left, ..all };
-            DrawTextW(
-                ours,
-                paint.words.as_ptr(),
-                paint.words.len() as i32,
-                &mut place,
-                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-            );
+            text(ours, &paint.words, &mut place, DT_VCENTER);
             SelectObject(ours, old);
         }
         BitBlt(screen, 0, 0, all.right, all.bottom, ours, 0, 0, SRCCOPY);
@@ -266,13 +279,7 @@ impl Bubble {
             let screen = GetDC(self.window);
             let old = SelectObject(screen, font);
             let mut size: RECT = std::mem::zeroed();
-            DrawTextW(
-                screen,
-                words.as_ptr(),
-                words.len() as i32,
-                &mut size,
-                DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX,
-            );
+            text(screen, &words, &mut size, DT_CALCRECT);
             SelectObject(screen, old);
             ReleaseDC(self.window, screen);
             let wide = if words.is_empty() {
