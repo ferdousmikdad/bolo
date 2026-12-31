@@ -15,8 +15,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSBundle, NSSize, NSString, ns_string};
 
-use super::{Mac, SHORTCUTS, home, shortcut_name, with, write};
-use crate::{mic, settings::Settings};
+use super::{Mac, SHORTCUTS, home, with, write};
+use crate::{mic, settings::Settings, shortcut::Shortcut};
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
@@ -47,6 +47,11 @@ define_class!(
         #[unsafe(method(shortcut:))]
         fn shortcut(&self, item: &NSMenuItem) {
             choose(|settings| settings.shortcut = word(item));
+        }
+
+        #[unsafe(method(free:))]
+        fn free(&self, _: &AnyObject) {
+            choose(|settings| settings.hands_free = !settings.hands_free);
         }
 
         #[unsafe(method(microphone:))]
@@ -278,8 +283,8 @@ fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
     let line = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(mtm));
     let settings = &mac.app.settings;
     menu.removeAllItems();
-    let keys = shortcut_name(&settings.shortcut);
-    add(menu, &format!("Hold {keys} and speak"), None, "", false);
+    let keys = mac.app.shortcut();
+    add(menu, &mac.app.how(), None, "", false);
     line(menu);
     add(menu, "Open Bolo…", Some(sel!(open:)), "", false);
     let mut missing = false;
@@ -307,10 +312,21 @@ fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
     let more = add(menu, "Shortcut", Some(sel!(shortcut:)), "", false);
     let list = NSMenu::new(mtm);
     list.setAutoenablesItems(false);
-    for (name, title) in SHORTCUTS {
-        add(&list, title, Some(sel!(shortcut:)), name, title == keys);
+    let known = SHORTCUTS.map(Shortcut::chosen);
+    let own = (!known.contains(&keys)).then_some(keys);
+    for one in known.into_iter().chain(own) {
+        let action = Some(sel!(shortcut:));
+        add(&list, &one.title(), action, &one.name(), one == keys);
     }
     more.setSubmenu(Some(&list));
+    let free = settings.hands_free;
+    add(
+        menu,
+        "Press once to start and stop",
+        Some(sel!(free:)),
+        "",
+        free,
+    );
     let more = add(menu, "Microphone", Some(sel!(microphone:)), "", false);
     let list = NSMenu::new(mtm);
     list.setAutoenablesItems(false);

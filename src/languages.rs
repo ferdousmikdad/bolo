@@ -18,7 +18,7 @@ pub struct Language {
     file: usize,
 }
 
-/// The user speaks, and Bolo finds out which language it is.
+/// What finding out the language needs, by the same kind of name.
 pub const AUTO: &str = "auto";
 
 /// Where the files are, at one lasting version.
@@ -38,7 +38,7 @@ pub const WHICH: File = File {
 };
 
 #[rustfmt::skip]
-const FILES: [File; 37] = [
+pub const FILES: [File; 37] = [
     File { name: "en-ru-uk.tzf", size: 33400935, sum: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53" },
     File { name: "bn.tzf", size: 35834382, sum: "acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791" },
     File { name: "nl-sv-no-da-is-af.tzf", size: 38278216, sum: "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234" },

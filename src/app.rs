@@ -1,15 +1,17 @@
-//! What happens when, the same on every system: hold the key and speak, and
-//! the words are written while they are said; or speak in Bolo's own window.
+//! What happens when, the same on every system: hold the key and speak, or
+//! press it once and again when done, and the words are written while they
+//! are said; or speak in Bolo's own window.
 
 use std::{path::PathBuf, sync::mpsc::Sender, time::Duration};
 
 use serde_json::{Value, json};
 
 use crate::{
-    languages::{Language, find},
+    languages::{AUTO, Language, find},
     page::{Ask, System},
     settings::Settings,
     shelf::Shelf,
+    shortcut::Shortcut,
     store::{List, Store},
     worker::{self, Done, Heard, Job, Now},
 };
@@ -17,6 +19,8 @@ use crate::{
 /// Held this long, alone, before the microphone opens: a shortcut that begins
 /// with the same keys does not open it.
 const HOLD: Duration = Duration::from_millis(220);
+/// Held longer than this, it is not a press.
+const PRESS: Duration = Duration::from_millis(1000);
 /// How long a note stays.
 const NOTE: Duration = Duration::from_secs(4);
 /// The words are ready long before this.
@@ -27,12 +31,21 @@ enum Stage {
     Quiet,
     /// The key went down.
     Down(Duration),
-    /// The key is held and the microphone open.
+    /// It begins at the next look.
+    Begins,
+    /// The microphone is open.
     Hearing,
     /// Let go: the last words come.
     Ending(Duration),
     /// Another key came: wait until everything is let go.
     Spoiled,
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    since: Duration,
+    /// No other key or button came with it.
+    alone: bool,
 }
 
 /// What the bubble shows.
@@ -62,6 +75,10 @@ pub struct App {
     stage: Stage,
     /// Began with the button in the window, so the key says nothing.
     by_hand: bool,
+    /// The keys are down, when they are only to be pressed.
+    pressed: Option<Press>,
+    /// The user chooses new keys on the page now.
+    records: bool,
     jobs: Sender<Job>,
     now: Now,
     count: u64,
@@ -89,6 +106,8 @@ impl App {
             settings_file: settings,
             stage: Stage::Quiet,
             by_hand: false,
+            pressed: None,
+            records: false,
             jobs,
             now,
             count: 0,
@@ -102,9 +121,45 @@ impl App {
         self.settings.save(&self.settings_file);
     }
 
-    /// The chosen language comes by itself, also the first one.
+    /// What the chosen languages need comes by itself, also the first time.
     pub fn bring(&self) {
-        self.shelf.get(&self.settings.language);
+        for code in self.codes() {
+            self.shelf.get(code);
+        }
+    }
+
+    /// The languages that may be spoken, and finding out which.
+    pub fn codes(&self) -> Vec<&'static str> {
+        let auto = self.settings.auto.then_some(AUTO);
+        let all = self.settings.spoken();
+        auto.into_iter()
+            .chain(all.iter().map(|one| one.code))
+            .collect()
+    }
+
+    pub fn shortcut(&self) -> Shortcut {
+        Shortcut::chosen(&self.settings.shortcut)
+    }
+
+    /// Whether the keys belong to Bolo now.
+    pub fn takes_keys(&self) -> bool {
+        self.settings.on && !self.records
+    }
+
+    /// The user chooses new keys now.
+    #[cfg(windows)]
+    pub fn records(&self) -> bool {
+        self.records
+    }
+
+    /// What to do with the keys, for the user.
+    pub fn how(&self) -> String {
+        let keys = self.shortcut().title();
+        if self.settings.hands_free {
+            format!("Press {keys} to speak, and again to stop")
+        } else {
+            format!("Hold {keys} and speak")
+        }
     }
 
     pub fn note(&mut self, words: &str, now: Duration) {
@@ -118,15 +173,46 @@ impl App {
 
     /// Whether the keys of the shortcut are down, and nothing else with them.
     pub fn keys(&mut self, down: bool, now: Duration) {
-        if self.by_hand {
+        if self.by_hand || self.records {
+            return;
+        }
+        if self.stage == Stage::Spoiled {
+            if !down {
+                self.stage = Stage::Quiet;
+            }
+            return;
+        }
+        if self.settings.hands_free {
+            if !self.press(down, now) {
+                return;
+            }
+            match self.stage {
+                Stage::Quiet if self.settings.on => self.stage = Stage::Begins,
+                Stage::Hearing => self.end(now),
+                _ => {}
+            }
             return;
         }
         match (self.stage, down) {
             (Stage::Quiet, true) if self.settings.on => self.stage = Stage::Down(now),
-            (Stage::Down(_) | Stage::Spoiled, false) => self.stage = Stage::Quiet,
+            (Stage::Down(_), false) => self.stage = Stage::Quiet,
             (Stage::Hearing, false) => self.end(now),
             _ => {}
         }
+    }
+
+    /// Whether the keys were pressed and let go just now. Only then, as they
+    /// may be the beginning of another shortcut.
+    fn press(&mut self, down: bool, now: Duration) -> bool {
+        if down {
+            self.pressed.get_or_insert(Press {
+                since: now,
+                alone: true,
+            });
+            return false;
+        }
+        let press = self.pressed.take();
+        press.is_some_and(|one| one.alone && now.saturating_sub(one.since) <= PRESS)
     }
 
     fn end(&mut self, now: Duration) {
@@ -135,12 +221,28 @@ impl App {
     }
 
     /// Another key: it was a shortcut, or the user wants to stop.
-    pub fn other_key(&mut self) {
+    pub fn other_key(&mut self, escape: bool) {
+        if self.by_hand || self.records {
+            return;
+        }
+        if let Some(press) = &mut self.pressed {
+            press.alone = false;
+        }
         match self.stage {
-            _ if self.by_hand => {}
             Stage::Down(_) => self.stage = Stage::Spoiled,
-            Stage::Hearing => self.stop(),
+            // With free hands one can type and speak.
+            Stage::Hearing if escape || !self.settings.hands_free => self.stop(),
             _ => {}
+        }
+    }
+
+    /// The mouse was used with the keys down: that means something else.
+    pub fn click(&mut self) {
+        if let Some(press) = &mut self.pressed {
+            press.alone = false;
+        }
+        if matches!(self.stage, Stage::Down(_)) && !self.by_hand {
+            self.stage = Stage::Spoiled;
         }
     }
 
@@ -149,7 +251,12 @@ impl App {
     pub fn stop(&mut self) {
         let words = self.heard().words;
         if !words.is_empty() {
-            self.said(&words, &self.settings.language.clone());
+            // Which language it was is not known yet when there are more.
+            let language = match self.settings.spoken()[..] {
+                [one] => one.code,
+                _ => "",
+            };
+            self.said(&words, language);
         }
         self.cancel();
     }
@@ -161,7 +268,7 @@ impl App {
 
     /// Wait for the key to be let go, if it was the key.
     fn rest(&mut self) {
-        self.stage = if self.by_hand {
+        self.stage = if self.by_hand || self.settings.hands_free {
             Stage::Quiet
         } else {
             Stage::Spoiled
@@ -176,7 +283,11 @@ impl App {
 
     /// Whether it has to be called again soon.
     pub fn busy(&self) -> bool {
-        self.stage != Stage::Quiet || self.note.is_some() || self.shelf.busy() || self.wanted
+        self.stage != Stage::Quiet
+            || self.pressed.is_some()
+            || self.note.is_some()
+            || self.shelf.busy()
+            || self.wanted
     }
 
     /// Some times a second while it is busy. `ready`: why it may not hear
@@ -191,8 +302,9 @@ impl App {
         }
         match self.stage {
             Stage::Quiet if self.wanted => self.look_for_wanted(now),
-            Stage::Down(since) if now.saturating_sub(since) >= HOLD => {
-                if let Err(why) = ready().and_then(|()| self.language_here()) {
+            Stage::Down(since) if now.saturating_sub(since) < HOLD => {}
+            Stage::Down(_) | Stage::Begins => {
+                if let Err(why) = ready().and_then(|()| self.languages_here()) {
                     self.note(&why, now);
                     self.rest();
                     return None;
@@ -205,7 +317,8 @@ impl App {
                 let _ = self.jobs.send(Job::Begin {
                     number,
                     microphone: self.settings.microphone.clone(),
-                    language: self.settings.language.clone(),
+                    languages: self.here(),
+                    look: self.settings.auto,
                 });
             }
             Stage::Hearing => {
@@ -243,13 +356,28 @@ impl App {
         self.count
     }
 
-    fn language_here(&self) -> Result<(), String> {
-        let code = &self.settings.language;
-        if self.shelf.ready(code) {
+    /// Those of the chosen languages that are on this computer.
+    fn here(&self) -> Vec<&'static Language> {
+        let mut all = self.settings.spoken();
+        all.retain(|one| self.shelf.ready(one.code));
+        all
+    }
+
+    /// Those that come are waited for. One that did not come stops nothing,
+    /// as long as there is another.
+    fn languages_here(&self) -> Result<(), String> {
+        let codes = self.codes();
+        let coming = |code: &&&str| self.shelf.percent(code).is_some();
+        let missing = codes.iter().find(coming).or_else(|| {
+            let lacks = self.here().is_empty() || self.settings.auto && !self.shelf.ready(AUTO);
+            let lacks = lacks.then(|| codes.iter().find(|code| !self.shelf.ready(code)));
+            lacks.flatten()
+        });
+        let Some(code) = missing else {
             return Ok(());
-        }
-        self.shelf.get(code);
-        let name = find(code).map_or("Auto", |one| one.name);
+        };
+        self.bring();
+        let name = find(code).map_or("Finding out the language", |one| one.name);
         let percent = self.shelf.percent(code).unwrap_or(0);
         Err(format!("{name} is still coming: {percent}%."))
     }
@@ -261,15 +389,21 @@ impl App {
             return;
         };
         if self.shelf.ready(language.code) {
-            self.wanted = false;
-            self.waits = None;
-            self.by_hand = true;
-            self.stage = Stage::Ending(now);
-            let number = self.next();
-            let _ = self.jobs.send(Job::Waited { number, language });
+            self.write_waiting(now);
         } else if !self.shelf.busy() {
             self.wanted = false;
         }
+    }
+
+    /// The sound that waited is written down in the languages that are here.
+    fn write_waiting(&mut self, now: Duration) {
+        self.wanted = false;
+        self.waits = None;
+        self.by_hand = true;
+        self.stage = Stage::Ending(now);
+        let number = self.next();
+        let languages = self.here();
+        let _ = self.jobs.send(Job::Waited { number, languages });
     }
 
     fn heard(&self) -> Heard {
@@ -293,7 +427,7 @@ impl App {
             Done::Nothing => self.note("I heard no words.", now),
             Done::Said(said) => {
                 let rest = self.new_words(steady).unwrap_or_default();
-                self.said(&said.words, said.language);
+                self.said(&said.words, &said.language);
                 // A space, so the next words do not stick to these.
                 return Some(rest + " ");
             }
@@ -372,12 +506,12 @@ impl App {
             Ask::Speak => {
                 if self.stage == Stage::Quiet {
                     self.by_hand = true;
-                    self.stage = Stage::Down(now.saturating_sub(HOLD));
+                    self.stage = Stage::Begins;
                 }
             }
             Ask::End => match self.stage {
                 Stage::Hearing => self.end(now),
-                Stage::Down(_) => self.rest(),
+                Stage::Down(_) | Stage::Begins => self.rest(),
                 _ => {}
             },
             Ask::Cancel => {
@@ -386,16 +520,30 @@ impl App {
                 }
             }
             Ask::Language { code } => {
-                self.settings.language = code;
+                self.settings.choose(&code);
+                self.save();
+                self.bring();
+            }
+            Ask::Auto => {
+                self.settings.turn_auto();
                 self.save();
                 self.bring();
             }
             Ask::Get { code } => {
-                self.shelf.get(&code);
                 self.wanted = self.waits.is_some_and(|one| one.code == code);
+                // From now on it is one of the user's own.
+                if self.wanted && !self.settings.languages.contains(&code) {
+                    self.settings.choose(&code);
+                    self.save();
+                }
+                self.shelf.get(&code);
             }
             Ask::Remove { code } => self.shelf.remove(&code),
-            Ask::Forget => self.waits = None,
+            Ask::Forget => {
+                if self.waits.is_some() && self.stage == Stage::Quiet {
+                    self.write_waiting(now);
+                }
+            }
             Ask::Add { list, text } => {
                 let note = self.store.add(list, &text, "");
                 let list = if list == List::Said { "said" } else { "kept" };
@@ -409,7 +557,18 @@ impl App {
                 self.save();
             }
             Ask::Shortcut { name } => {
-                self.settings.shortcut = name;
+                self.record(false);
+                match Shortcut::read(&name) {
+                    Some(keys) => {
+                        self.settings.shortcut = keys.name();
+                        self.save();
+                    }
+                    None => self.note("Add Control, Option or Command to that key.", now),
+                }
+            }
+            Ask::Record { on } => self.record(on),
+            Ask::Free => {
+                self.settings.hands_free = !self.settings.hands_free;
                 self.save();
             }
             Ask::Microphone { name } => {
@@ -423,6 +582,16 @@ impl App {
             Ask::System(what) => return Some(what),
         }
         None
+    }
+
+    /// While the user chooses new keys, they start nothing.
+    pub fn record(&mut self, on: bool) {
+        if self.records && !on && self.stage == Stage::Quiet {
+            // They may still be down.
+            self.stage = Stage::Spoiled;
+        }
+        self.records = on;
+        self.pressed = None;
     }
 }
 
@@ -476,7 +645,7 @@ mod tests {
     fn said(words: &str, steady: &str, done: bool) -> Heard {
         let said = Said {
             words: words.into(),
-            language: "en",
+            language: "en".into(),
         };
         Heard {
             number: 1,
@@ -525,7 +694,7 @@ mod tests {
         app.keys(false, ms(150));
         app.tick(ms(400), fine);
         app.keys(true, ms(1000));
-        app.other_key();
+        app.other_key(false);
         app.tick(ms(2000), fine);
         // Still held: it does not begin again.
         app.keys(true, ms(2100));
@@ -545,7 +714,7 @@ mod tests {
         app.keys(true, ms(0));
         app.tick(ms(300), fine);
         now.set(said("আমি", "", false));
-        app.other_key();
+        app.other_key(false);
         assert_eq!(app.last(), "আমি");
         assert!(matches!(todo.try_recv(), Ok(Job::Begin { .. })));
         assert!(matches!(todo.try_recv(), Ok(Job::Cancel)));
@@ -554,6 +723,70 @@ mod tests {
         app.keys(false, ms(500));
         assert_eq!(app.tick(ms(600), fine), None);
         assert_eq!(app.store.said.len(), 1);
+    }
+
+    #[test]
+    fn one_press_starts_and_another_stops() {
+        let (mut app, todo, now) = app();
+        app.ask(Ask::Free, ms(0));
+        app.keys(true, ms(100));
+        app.tick(ms(500), fine);
+        assert!(todo.try_recv().is_err() && app.busy());
+        app.keys(false, ms(600));
+        app.tick(ms(630), fine);
+        assert!(matches!(todo.try_recv(), Ok(Job::Begin { .. })));
+        // Nothing is held, and typing does not stop it.
+        app.keys(false, ms(700));
+        app.other_key(false);
+        now.set(said("Hello", "Hello", false));
+        assert_eq!(app.tick(ms(800), fine).as_deref(), Some("Hello"));
+        // A shortcut that begins with the same keys does not either.
+        app.keys(true, ms(900));
+        app.other_key(false);
+        app.keys(false, ms(1000));
+        app.keys(true, ms(1100));
+        app.click();
+        app.keys(false, ms(1200));
+        assert!(app.hears());
+        app.keys(true, ms(1300));
+        app.keys(false, ms(1400));
+        assert!(app.ends() && matches!(todo.try_recv(), Ok(Job::End)));
+        now.set(said("Hello.", "Hello.", true));
+        app.tick(ms(1500), fine);
+        assert!(!app.busy() && app.last() == "Hello.");
+        // Escape throws the rest away.
+        app.keys(true, ms(2000));
+        app.keys(false, ms(2100));
+        app.tick(ms(2130), fine);
+        assert!(app.hears());
+        app.other_key(true);
+        assert!(!app.busy());
+        assert!(matches!(todo.try_iter().last(), Some(Job::Cancel)));
+        // Held for long it is no press.
+        app.keys(true, ms(3000));
+        app.keys(false, ms(4100));
+        assert!(!app.busy());
+    }
+
+    #[test]
+    fn new_keys_start_nothing_while_they_are_chosen() {
+        let (mut app, _todo, _) = app();
+        app.ask(Ask::Record { on: true }, ms(0));
+        assert!(!app.takes_keys());
+        app.keys(true, ms(100));
+        assert!(!app.busy());
+        let name = "option+space".into();
+        app.ask(Ask::Shortcut { name }, ms(400));
+        app.keys(true, ms(500));
+        app.tick(ms(900), fine);
+        assert!(!app.hears() && app.takes_keys());
+        app.keys(false, ms(1000));
+        assert!(!app.busy());
+        assert_eq!(app.shortcut(), Shortcut::chosen("option+space"));
+        // A letter alone is for writing.
+        app.ask(Ask::Shortcut { name: "a".into() }, ms(1100));
+        assert_eq!(app.shortcut(), Shortcut::chosen("option+space"));
+        assert!(app.noted().is_some());
     }
 
     #[test]
@@ -588,7 +821,7 @@ mod tests {
         assert!(matches!(todo.try_recv(), Ok(Job::Begin { .. })));
         // The key is not down, and typing is no reason to stop.
         app.keys(false, ms(1100));
-        app.other_key();
+        app.other_key(false);
         assert!(app.hears() && app.by_hand() && app.shown().is_none());
         now.set(said("Hello", "", false));
         assert_eq!(app.hearing().1, "Hello");
@@ -607,6 +840,9 @@ mod tests {
     #[test]
     fn sound_waits_for_its_language() {
         let (mut app, todo, now) = app();
+        app.settings.auto = true;
+        put(app.settings_file.parent().unwrap(), "auto");
+        app.shelf = Shelf::new(app.settings_file.parent().unwrap().to_owned());
         let bangla = find("bn").unwrap();
         app.ask(Ask::Speak, ms(1000));
         app.tick(ms(1000), fine);
@@ -625,8 +861,12 @@ mod tests {
         app.shelf = Shelf::new(folder);
         app.ask(Ask::Get { code: "bn".into() }, ms(3000));
         app.tick(ms(3100), fine);
-        let last = todo.try_iter().last();
-        assert!(matches!(last, Some(Job::Waited { number: 2, .. })));
+        let Some(Job::Waited { number, languages }) = todo.try_iter().last() else {
+            panic!("it does not write")
+        };
+        assert_eq!((number, languages), (2, vec![find("en").unwrap(), bangla]));
         assert!(app.waits.is_none() && app.ends());
+        // It is one of the user's own now.
+        assert_eq!(app.settings.languages, ["en", "bn"]);
     }
 }

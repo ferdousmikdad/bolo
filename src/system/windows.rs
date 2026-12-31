@@ -38,9 +38,11 @@ pub const NO_SOUND: &str =
 const PASSWORD: &str = "A password is being typed, so I do not listen.";
 const MOVED: &str = "You changed the window. The words are in Bolo's window.";
 
-pub const SHORTCUTS: [(&str, &str); 2] = [("ctrl+win", "Ctrl + Win"), ("right-ctrl", "Right Ctrl")];
+/// The shortcuts to choose from. The user can have any other.
+pub const SHORTCUTS: [&str; 2] = ["ctrl+win", "right-ctrl"];
 
-/// From the watcher: one of the shortcut's keys changed, or another key.
+/// From the watcher: one of the shortcut's keys changed, or another key went
+/// down, with 1 when it is Escape.
 const KEYS: u32 = WM_APP + 1;
 const OTHER: u32 = WM_APP + 2;
 /// From the icon near the clock.
@@ -84,6 +86,8 @@ struct Win {
     bubble: bubble::Bubble,
     /// The window that the words go to, from the first word on.
     front: Option<isize>,
+    /// The keys are down, as it was last seen.
+    down: bool,
     writer: write::Writer,
     icon: menu::Icon,
     /// Made when it is first opened.
@@ -118,11 +122,25 @@ impl Win {
         }
     }
 
+    /// Look at the keys.
+    fn look(&mut self) {
+        let down = keys::shortcut_down(&self.app.shortcut());
+        // Else Start or a menu opens when they are let go.
+        let ours = down && !self.down && self.app.takes_keys();
+        if (ours || self.app.records()) && keys::opens() {
+            write::let_go(&[]);
+        }
+        self.down = down;
+        self.app.keys(down, self.now());
+    }
+
     fn frame(&mut self) {
         let now = self.now();
         let heard = self.app.hears();
-        let down = keys::shortcut_down(&self.app.settings.shortcut);
-        self.app.keys(down, now);
+        if keys::clicks() {
+            self.app.click();
+        }
+        self.look();
         let front = front();
         let own = self.page.as_ref().map(|page| page.itself() as isize);
         // Then the words are for Bolo's own window.
@@ -136,7 +154,9 @@ impl Win {
         });
         if self.app.hears() && !heard {
             // Else what is written while they are held becomes shortcuts.
-            keys::lift();
+            if self.down {
+                keys::lift();
+            }
             self.front = Some(front);
         }
         if let Some(words) = words
@@ -179,8 +199,13 @@ impl Win {
         }
     }
 
+    fn take_keys(&self) {
+        keys::choose(self.app.takes_keys().then(|| self.app.shortcut()));
+    }
+
     /// Show the choices as they are now.
     fn refresh(&mut self) {
+        self.take_keys();
         self.icon.look(self.app.hears(), self.app.settings.on);
         if let Some(page) = &self.page {
             page.look(&self.app.settings.look);
@@ -193,7 +218,7 @@ impl Win {
 fn around() -> Around {
     Around {
         name: "windows",
-        shortcuts: SHORTCUTS.to_vec(),
+        shortcuts: &SHORTCUTS,
         starts: menu::starts_with_computer(),
         missing: None,
     }
@@ -237,6 +262,9 @@ fn closed() {
         if win.app.by_hand() {
             win.app.ask(Ask::End, win.now());
         }
+        win.app.record(false);
+        win.take_keys();
+        win.wake();
     });
 }
 
@@ -249,7 +277,11 @@ fn asked(text: &str) {
     let chosen = matches!(
         ask,
         Ask::Language { .. }
+            | Ask::Auto
+            | Ask::Get { .. }
             | Ask::On
+            | Ask::Free
+            | Ask::Record { .. }
             | Ask::Shortcut { .. }
             | Ask::Microphone { .. }
             | Ask::Look { .. }
@@ -291,25 +323,16 @@ fn front() -> isize {
     unsafe { GetForegroundWindow() as isize }
 }
 
-pub fn shortcut_name(name: &str) -> &'static str {
-    let found = SHORTCUTS.iter().find(|(one, _)| *one == name);
-    found.unwrap_or(&SHORTCUTS[0]).1
-}
-
 unsafe extern "system" fn message(window: HWND, kind: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match kind {
         KEYS => {
             with(|win| {
-                if !win.ticks {
-                    let down = keys::shortcut_down(&win.app.settings.shortcut);
-                    let now = win.now();
-                    win.app.keys(down, now);
-                }
+                win.look();
                 win.wake();
             });
         }
         OTHER => {
-            with(|win| win.app.other_key());
+            with(|win| win.app.other_key(w == 1));
         }
         WM_TIMER if w == FRAME => {
             with(Win::frame);
@@ -383,6 +406,7 @@ pub fn run() {
         ticks: false,
         bubble: bubble::Bubble::new(),
         front: None,
+        down: false,
         writer: write::Writer::new(),
         icon: menu::Icon::new(window),
         page: None,
@@ -398,12 +422,12 @@ pub fn run() {
         menu::start_with_computer(true);
     }
     win.icon.add();
-    let name = shortcut_name(&win.app.settings.shortcut);
+    win.take_keys();
     let quiet = std::env::args().any(|word| word == "--quiet");
     if !keys::watch(window) {
         win.note("I cannot see the shortcut. Start Bolo again.");
     } else if quiet {
-        win.note(&format!("Bolo is ready. Hold {name} and speak."));
+        win.note(&format!("Bolo is ready. {}.", win.app.how()));
     }
     win.wake();
     WIN.with(|all| *all.borrow_mut() = Some(win));

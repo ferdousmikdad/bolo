@@ -1,107 +1,116 @@
 //! Speech to words with tinyasr. All of it on this computer.
 
-use tinyasr::{Event, Models, Options, Session, Transcription, Word, lid};
+use std::cell::OnceCell;
+
+use tinyasr::{Event, Models, Options, Session, Transcription, Vad, Word, lid};
 
 use crate::{
-    languages::{ALL, File, Language, QUIET, WHICH, find},
+    languages::{ALL, FILES, Language, QUIET, WHICH, find},
     shelf::Shelf,
     steady::Steady,
 };
 
 const BROKEN: &str = "The language cannot be read. Remove it in the list and get it again.";
-/// Surer than this that it is a language that is not here.
-const SURE: f32 = 0.5;
 
-/// What is in memory.
+/// What is in memory. Each is read when it is first needed.
 pub struct Voice {
     shelf: Shelf,
-    models: Option<(&'static File, Models)>,
-    which: Option<lid::Model>,
+    /// One place for each of `FILES`.
+    models: Vec<OnceCell<Models>>,
+    which: OnceCell<lid::Model>,
+    quiet: OnceCell<Vad>,
 }
 
-/// The language of a piece of sound.
-#[derive(Debug, PartialEq)]
-pub enum Which {
-    Here(&'static Language),
-    /// It sounds like this one, which did not come down yet.
-    Missing(&'static Language),
-    /// Nobody speaks.
-    None,
+/// What is there already, or else what `read` brings.
+fn once<T>(
+    place: &OnceCell<T>,
+    read: impl FnOnce() -> Result<T, &'static str>,
+) -> Result<&T, String> {
+    if place.get().is_none() {
+        let _ = place.set(read()?);
+    }
+    Ok(place.get().ok_or(BROKEN)?)
 }
 
 impl Voice {
     pub fn new(shelf: Shelf) -> Self {
         Self {
             shelf,
-            models: None,
-            which: None,
+            models: FILES.iter().map(|_| OnceCell::new()).collect(),
+            which: OnceCell::new(),
+            quiet: OnceCell::new(),
         }
     }
 
-    pub fn forget(&mut self) {
-        self.models = None;
-        self.which = None;
+    /// Only these stay in memory.
+    pub fn keep(&mut self, languages: &[&Language]) {
+        for (file, models) in FILES.iter().zip(&mut self.models) {
+            if !languages.iter().any(|one| one.file() == file) {
+                models.take();
+            }
+        }
+        if languages.is_empty() {
+            self.which.take();
+            self.quiet.take();
+        }
     }
 
-    /// Reads the language into memory, when it is not there: a fifth of a
-    /// second.
-    pub fn models(&mut self, language: &Language) -> Result<&Models, String> {
+    /// The first time it takes a fifth of a second.
+    pub fn models(&self, language: &Language) -> Result<&Models, String> {
         let file = language.file();
-        if self.models.as_ref().is_none_or(|(old, _)| *old != file) {
-            self.models = None;
+        let place = FILES.iter().position(|one| one == file).ok_or(BROKEN)?;
+        once(&self.models[place], || {
             let (asr, quiet) = (self.shelf.path(file), self.shelf.path(&QUIET));
             let mut models = Models::load_file(asr, quiet).map_err(|_| BROKEN)?;
             models.set_threads(threads());
-            self.models = Some((file, models));
-        }
-        Ok(&self.models.as_ref().ok_or(BROKEN)?.1)
+            Ok(models)
+        })
     }
 
-    fn detector(&mut self) -> Result<&lid::Model, String> {
-        if self.which.is_none() {
+    /// Tells speech from quiet.
+    pub fn quiet(&self) -> Result<&Vad, String> {
+        once(&self.quiet, || {
+            let file = std::fs::read(self.shelf.path(&QUIET)).map_err(|_| BROKEN)?;
+            Vad::from_onnx(&file).map_err(|_| BROKEN)
+        })
+    }
+
+    fn detector(&self) -> Result<&lid::Model, String> {
+        once(&self.which, || {
             let read = |file| std::fs::read(self.shelf.path(file)).map_err(|_| BROKEN);
             let mut which = lid::Model::from_bytes(&read(&WHICH)?).map_err(|_| BROKEN)?;
             which.set_vad(&read(&QUIET)?).map_err(|_| BROKEN)?;
             which.set_threads(threads());
-            self.which = Some(which);
-        }
-        Ok(self.which.as_ref().ok_or(BROKEN)?)
+            Ok(which)
+        })
     }
 
-    /// Seconds of speech in this sound, without the quiet.
-    pub fn speech(&mut self, sound: &[f32]) -> Result<f32, String> {
-        let ranges = self.detector()?.speech_ranges(sound).unwrap_or_default();
-        let count: usize = ranges.iter().map(|(from, to)| to - from).sum();
-        Ok(count as f32 / 16_000.0)
+    /// Which of these is spoken, and how sure that is. Nothing when nobody
+    /// speaks.
+    pub fn which(
+        &self,
+        sound: &[f32],
+        languages: &[&'static Language],
+    ) -> Result<Option<(&'static Language, f32)>, String> {
+        let codes: Vec<&str> = languages.iter().map(|one| one.code).collect();
+        let found = self.detector()?.detect(sound, &codes);
+        Ok(found.and_then(|(code, sure)| Some((find(&code)?, sure))))
     }
 
-    pub fn which(&mut self, sound: &[f32]) -> Result<Which, String> {
-        let here: Vec<&str> = ALL
-            .iter()
-            .filter(|one| self.shelf.has(one.file()))
-            .map(|one| one.code)
-            .collect();
-        let all: Vec<&str> = ALL.iter().map(|one| one.code).collect();
-        let detector = self.detector()?;
-        let Some((code, sure)) = detector.detect(sound, &all) else {
-            return Ok(Which::None);
-        };
-        let found = find(&code).ok_or(BROKEN)?;
-        if here.contains(&found.code) {
-            return Ok(Which::Here(found));
-        }
-        // Not sure: then it is rather one of those the user has.
-        if sure < SURE
-            && !here.is_empty()
-            && let Some((code, _)) = detector.detect(sound, &here)
-        {
-            return Ok(Which::Here(find(&code).ok_or(BROKEN)?));
-        }
-        Ok(Which::Missing(found))
+    /// The same among all languages there are.
+    pub fn which_of_all(
+        &self,
+        sound: &[f32],
+        languages: &[&'static Language],
+    ) -> Result<Option<(&'static Language, f32)>, String> {
+        // Some differ only in how they are written: then the first counts.
+        let others = ALL.iter().filter(|one| !languages.contains(one));
+        let all: Vec<_> = languages.iter().copied().chain(others).collect();
+        self.which(sound, &all)
     }
 
     /// All the words of a sound that ended.
-    pub fn whole(&mut self, language: &Language, sound: &[f32]) -> Result<String, String> {
+    pub fn whole(&self, language: &Language, sound: &[f32]) -> Result<String, String> {
         let models = self.models(language)?;
         let mut all = Transcription::new(models, language.code, 0)?;
         all.push(sound);
@@ -126,11 +135,26 @@ fn written(word: &Word) -> String {
     }
 }
 
-fn all(words: &[Word]) -> Vec<String> {
-    words.iter().map(written).collect()
+/// `before`: what stands before them.
+fn all(before: &str, words: &[Word]) -> Vec<String> {
+    let mut last = before.chars().next_back();
+    let mut all = Vec::new();
+    for mut word in words.iter().map(written) {
+        // After a long pause the model may end a sentence twice: `।.`
+        if let Some(bare) = word.strip_suffix('.')
+            && bare.trim().chars().next_back().or(last) == Some('।')
+        {
+            word = bare.trim_end().to_owned();
+        }
+        if !word.is_empty() {
+            last = word.chars().next_back();
+            all.push(word);
+        }
+    }
+    all
 }
 
-/// One time of speaking.
+/// One time of speaking, in one language.
 pub struct Listen<'a> {
     session: Session<'a>,
     steady: Steady,
@@ -166,14 +190,16 @@ impl<'a> Listen<'a> {
         for event in events {
             match event {
                 Event::Commit(words) => {
-                    let words = all(&words);
+                    let words = all(&self.sure, &words);
                     self.steady.sure(&words);
                     self.sure.extend(words);
                     self.open.clear();
                 }
                 Event::Partial { open, tail } => {
-                    let open = all(&open);
-                    self.open = open.concat() + &all(&tail).concat();
+                    let open = all(&self.sure, &open);
+                    let sure = open.concat();
+                    self.open = all(&sure, &tail).concat();
+                    self.open.insert_str(0, &sure);
                     self.steady.open(open);
                 }
                 _ => {}
@@ -193,7 +219,7 @@ impl<'a> Listen<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -203,13 +229,13 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
 
-    fn sound(file: &str) -> Vec<f32> {
+    pub fn sound(file: &str) -> Vec<f32> {
         let (sound, rate) = wav::read(&root().join("tests/sound").join(file)).unwrap();
         Sixteen::new(rate).take(&sound)
     }
 
     /// The first time it takes them from the internet.
-    fn voice(folder: PathBuf, codes: &[&str]) -> Voice {
+    fn bring(folder: PathBuf, codes: &[&str]) -> Voice {
         let shelf = Shelf::new(folder);
         for file in codes.iter().flat_map(|code| needs(code)) {
             if !shelf.has(file) {
@@ -219,16 +245,31 @@ mod tests {
         Voice::new(shelf)
     }
 
+    /// Bangla, English, and finding out which.
+    pub fn voice() -> Voice {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap();
+        bring(root().join("target/languages"), &["bn", "en", "auto"])
+    }
+
+    /// The model may write য় in one sign or two.
+    pub fn plain(text: &str) -> String {
+        text.replace("\u{9af}\u{9bc}", "\u{9df}")
+    }
+
     #[test]
     fn it_hears_while_one_speaks_and_after() {
-        let mut voice = voice(root().join("target/languages"), &["bn", "en", "auto"]);
+        let voice = voice();
+        let both = [find("en").unwrap(), find("bn").unwrap()];
         for (file, code, has) in [
             ("0.wav", "bn", "ঘণ্টায় টুইট করছেন"),
             ("1.wav", "bn", "তোমার দেশের জন্য"),
             ("2.wav", "en", "what you can do for your country"),
         ] {
             let (sound, language) = (sound(file), find(code).unwrap());
-            assert_eq!(voice.which(&sound), Ok(Which::Here(language)));
+            let is = |found: Option<(&Language, f32)>| found.unwrap().0.code == code;
+            assert!(is(voice.which(&sound, &both).unwrap()));
+            assert!(is(voice.which_of_all(&sound, &both).unwrap()));
             let whole = voice.whole(language, &sound).unwrap();
             let mut listen = Listen::new(voice.models(language).unwrap(), language).unwrap();
             let mut before = String::new();
@@ -248,22 +289,33 @@ mod tests {
                 "words:  {words}\nout:    {}\nwhole:  {whole}",
                 listen.steady()
             );
-            // The model may write য় in one sign or two.
-            let plain = |text: &str| text.replace("\u{9af}\u{9bc}", "\u{9df}");
             assert!(plain(&words).contains(&plain(has)), "{words}");
             assert!(plain(&whole).contains(&plain(has)), "{whole}");
             assert!(listen.steady().starts_with(&before));
             let count = |text: &str| text.split(' ').count();
             assert!(count(listen.steady()).abs_diff(count(&words)) <= 1);
         }
-        assert_eq!(voice.which(&[0.0; 32_000]), Ok(Which::None));
+        assert_eq!(voice.which(&[0.0; 32_000], &both), Ok(None));
     }
 
     #[test]
-    fn a_language_that_is_not_here_is_named() {
-        let mut voice = voice(root().join("target/languages-auto"), &["auto"]);
-        let bangla = find("bn").unwrap();
-        assert_eq!(voice.which(&sound("1.wav")), Ok(Which::Missing(bangla)));
-        assert!(voice.whole(bangla, &sound("1.wav")).is_err());
+    fn a_sentence_ends_once() {
+        let word = |text: &str| Word {
+            text: text.into(),
+            start: 0.0,
+            end: 0.0,
+            join: false,
+        };
+        assert_eq!(all("", &[word("জন্য।.")]), [" জন্য।"]);
+        assert_eq!(all("", &[word("জন্য।"), word(".")]), [" জন্য।"]);
+        assert!(all(" জন্য।", &[word(".")]).is_empty());
+        assert_eq!(all(" জন্য।", &[word("U.S.")]), [" U.S."]);
+        assert_eq!(all("", &[word("me"), word("too.")]), [" me", " too."]);
+    }
+
+    #[test]
+    fn a_language_that_is_not_here_cannot_be_read() {
+        let voice = Voice::new(Shelf::new(root().join("target/no-languages")));
+        assert!(voice.whole(find("bn").unwrap(), &sound("1.wav")).is_err());
     }
 }

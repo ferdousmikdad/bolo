@@ -122,9 +122,19 @@ textarea::placeholder { color: var(--faint); }
 .tongue .icon { width: 26px; height: 26px; margin-right: 4px; opacity: 0; }
 .tongue .icon svg { width: 14px; height: 14px; }
 .tongue:hover .icon, .tongue .icon:focus-visible { opacity: 1; }
-#choices { right: 18px; top: 54px; width: 310px; padding: 8px 14px; }
+#choices { right: 18px; top: 54px; width: 340px; max-width: calc(100% - 36px); max-height: calc(100% - 70px); overflow: auto; padding: 8px 14px; }
 .choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
 .choice + .choice { border-top: 1px solid var(--line); }
+.choice small { display: block; font-size: 12px; line-height: 1.35; color: var(--soft); }
+.choice > :first-child { min-width: 0; padding: 6px 0; }
+.choice > :last-child { flex: none; }
+.key { height: 27px; padding: 0 9px; border-radius: 7px; background: var(--fill); font-size: 13px; white-space: nowrap; }
+.key:hover { background: var(--press); }
+.key.records { box-shadow: 0 0 0 1px var(--main), 0 0 0 4px var(--ring); }
+.tick { width: 16px; height: 16px; border-radius: 5px; border: 1px solid var(--faint); flex: none; display: grid; place-items: center; }
+.tick svg { width: 11px; height: 11px; stroke-width: 2; }
+.now .tick { background: var(--main); border-color: transparent; color: var(--on); }
+#tongues .choice { padding: 0 9px 5px; flex: none; }
 select { font: inherit; font-size: 13px; color: inherit; background: var(--fill); border: 0; border-radius: 7px; height: 27px; padding: 0 6px; max-width: 165px; }
 .switch { width: 36px; height: 21px; border-radius: 11px; background: var(--press); position: relative; transition: background .15s; flex: none; }
 .switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 17px; height: 17px; border-radius: 50%; background: var(--card); box-shadow: 0 1px 2px #0003; transition: transform .15s; }
@@ -159,7 +169,7 @@ select { font: inherit; font-size: 13px; color: inherit; background: var(--fill)
         <button class="round main" id="mic"></button>
       </div>
     </div>
-    <div class="pop" id="tongues" hidden><input id="find" placeholder="Find a language" aria-label="Find a language"><div class="list" id="names"></div></div>
+    <div class="pop" id="tongues" hidden><div id="auto"></div><input id="find" placeholder="Find a language" aria-label="Find a language"><div class="list" id="names"></div></div>
     <div class="pop" id="choices" hidden></div>
   </section>
 </main>
@@ -196,9 +206,9 @@ function button(look, title, inside, act) {
   return one;
 }
 
-let languages = [], said = [], kept = [], choices = {}, live = { here: [], coming: {} }, shown = 60, find = "";
+let languages = [], said = [], kept = [], choices = {}, live = { here: [], coming: {}, uses: [] }, shown = 60, find = "";
 const lists = { said: () => said, kept: () => kept };
-const name = code => (languages.find(one => one.code === code) || { name: code }).name;
+const name = codes => codes.split("+").map(code => (languages.find(one => one.code === code) || { name: code }).name).join(", ");
 
 /* Notes */
 const clock = time => new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -338,14 +348,21 @@ $("new").onclick = () => tell({ do: "add", list: "kept", text: "" });
 function drawNames() {
   const words = find.trim().toLowerCase();
   const fits = one => !words || `${one.name} ${one.own}`.toLowerCase().includes(words);
-  const here = one => one.code === "auto" ? 0 : live.here.includes(one.code) ? 1 : 2;
-  const all = languages.filter(fits).sort((a, b) => here(a) - here(b));
+  const uses = one => live.uses.includes(one.code);
+  // Those that are here stay on top, and do not jump when they are ticked.
+  const all = languages.filter(fits).sort((a, b) => live.here.includes(b.code) - live.here.includes(a.code));
+  $("auto").replaceChildren(detect());
   $("names").replaceChildren(...all.map(one => {
-    const now = one.code === choices.language, has = live.here.includes(one.code), comes = live.coming[one.code];
-    const state = make("span", "state", ...(comes !== undefined ? [`${comes}%`] : !has ? [`${one.size} MB`, icon("down")] : now ? [icon("done")] : []));
-    const pick = button("", "", [make("span", "", one.name), make("span", "own", one.own === one.name ? "" : one.own), state], () => { tell({ do: "language", code: one.code }); open(); });
+    const now = uses(one), has = live.here.includes(one.code), comes = live.coming[one.code];
+    const state = make("span", "state", ...(comes !== undefined ? [`${comes}%`] : !has ? [`${one.size} MB`, icon("down")] : now && !choices.auto ? [icon("done")] : []));
+    const tick = choices.auto ? [make("span", "tick", ...(now ? [icon("done")] : []))] : [];
+    const pick = button("", "", [...tick, make("span", "", one.name), make("span", "own", one.own === one.name ? "" : one.own), state], () => {
+      tell({ do: "language", code: one.code });
+      if (!choices.auto) open();
+    });
+    if (choices.auto) { pick.setAttribute("role", "checkbox"); pick.setAttribute("aria-checked", now); }
     const row = make("div", now ? "tongue now" : "tongue", pick);
-    if (has && !now && one.code !== "auto" && file(choices.language) !== one.file) row.append(button("icon", "Remove from this computer", icon("gone"), () => tell({ do: "remove", code: one.code })));
+    if (has && !live.uses.some(code => file(code) === one.file)) row.append(button("icon", "Remove from this computer", icon("gone"), () => tell({ do: "remove", code: one.code })));
     return row;
   }));
 }
@@ -355,27 +372,86 @@ function pick(title, all, now, act) {
   list.setAttribute("aria-label", title);
   for (const [id, text] of all) list.append(new Option(text, id, false, id === now));
   list.onchange = () => act(list.value);
-  return make("div", "choice", title, list);
+  return make("div", "choice", make("div", "", title), list);
 }
-function turn(title, on, act) {
+function turn(title, on, act, more) {
   const one = button("switch", title, [], act);
   one.setAttribute("role", "switch"); one.setAttribute("aria-checked", on);
-  return make("div", "choice", title, one);
+  return make("div", "choice", make("div", "", title, ...(more ? [make("small", "", more)] : [])), one);
+}
+const detect = () => turn("Detect the language", choices.auto, () => tell({ do: "auto" }),
+  choices.auto ? choices.ticked.length > 1 ? `Speak any of these: ${name(choices.ticked.join("+"))}` : "Tick your languages in the language list" : "Speak more than one language");
+
+/* The user's own keys: all that were held together, once they are let go */
+let records = null;
+const HELD = { Control: "control", Alt: "option", Shift: "shift", Meta: "command" };
+function record(on) {
+  if (!!records === on) return;
+  records = on ? { held: new Set(), sides: new Map(), key: "" } : null;
+  tell({ do: "record", on }); drawChoices();
+}
+function keyOf(code) {
+  const one = /^(?:Key([A-Z])|Digit([0-9])|(F[0-9]+)|(Space))$/.exec(code);
+  return one ? (one[1] || one[2] || one[3] || one[4]).toLowerCase() : "";
+}
+function named() {
+  const some = Object.values(HELD).filter(one => records.sides.has(one));
+  // One key alone is that key, and not the same one on the other side.
+  if (some.length === 1 && !records.key) return `${records.sides.get(some[0])}-${some[0]}`;
+  return [...some, ...(records.key ? [records.key] : [])].join("+");
+}
+function recorded(event) {
+  if (!records) return;
+  event.preventDefault(); event.stopPropagation();
+  if (event.code === "Escape") return record(false);
+  const [, kind, side] = /^(Control|Alt|Shift|Meta)(Left|Right)$/.exec(event.code) || [];
+  if (event.type === "keydown") {
+    if (event.repeat) return;
+    if (kind) records.sides.set(HELD[kind], side.toLowerCase());
+    else if (keyOf(event.code)) records.key = keyOf(event.code);
+    else return;
+    records.held.add(event.code);
+    return;
+  }
+  records.held.delete(event.code);
+  // macOS does not say when a letter is let go while Command is held.
+  const holds = event.ctrlKey || event.altKey || event.shiftKey || event.metaKey;
+  if (kind ? holds : records.held.size) return;
+  const name = named();
+  if (!name) return record(false);
+  records = null;
+  tell({ do: "shortcut", name });
+}
+for (const kind of ["keydown", "keyup"]) addEventListener(kind, recorded, true);
+addEventListener("blur", () => record(false));
+
+function keyChoice() {
+  if (records) {
+    const one = button("key records", "", "Press your keys…", () => record(false));
+    return make("div", "choice", make("div", "", "Shortcut", make("small", "", "Hold them together and let go. Esc to cancel.")), one);
+  }
+  const known = choices.shortcuts, own = known.some(one => one[0] === choices.shortcut) ? [] : [[choices.shortcut, choices.keys]];
+  return pick("Shortcut", [...known, ...own, ["", "Your own…"]], choices.shortcut, name => name ? tell({ do: "shortcut", name }) : record(true));
 }
 function drawChoices() {
-  const keys = (choices.shortcuts.find(one => one[0] === choices.shortcut) || choices.shortcuts[0]);
   const mics = [["", "Automatic"], ...choices.microphones.map(([text, id]) => [id, text])];
-  $("sub").textContent = choices.on ? `Hold ${keys[1]} to speak in any app` : "Speaking in other apps is off";
+  const how = choices.free ? `Press ${choices.keys} to speak in any app, and again to stop` : `Hold ${choices.keys} to speak in any app`;
+  $("sub").textContent = $("sub").title = choices.on ? how : "Speaking in other apps is off";
   $("choices").replaceChildren(
     turn("Speak in other apps", choices.on, () => tell({ do: "on" })),
-    pick("Hold to speak", choices.shortcuts, keys[0], name => tell({ do: "shortcut", name })),
+    keyChoice(),
+    turn("Press once to start and stop", choices.free, () => tell({ do: "free" }), choices.free ? "No need to hold the keys" : "Off: hold the keys while you speak"),
+    detect(),
     pick("Microphone", mics, choices.microphone, name => tell({ do: "microphone", name })),
     pick("Appearance", [["computer", "Like the computer"], ["light", "Light"], ["dark", "Dark"]], choices.look, name => tell({ do: "look", name })),
     turn("Start with the computer", choices.starts, () => tell({ do: "start" })),
     make("div", "choice", make("span"), button("pill", "", "Quit Bolo", () => tell({ do: "quit" }))));
-  $("tongue").replaceChildren(icon("world"), make("span", "", name(choices.language)), icon("open"));
+  const tongue = choices.auto ? "Auto · " + name(choices.ticked.join("+")) : name(choices.language);
+  $("tongue").replaceChildren(icon("world"), make("span", "", tongue), icon("open"));
+  $("tongue").title = tongue;
 }
 function open(which) {
+  if (which !== "choices" || !$("choices").hidden) record(false);
   for (const id of ["tongues", "choices"]) $(id).hidden = id !== which || !$(id).hidden;
   if (which === "tongues" && !$("tongues").hidden) { find = $("find").value = ""; drawNames(); $("names").scrollTop = 0; $("find").focus(); }
 }
@@ -401,15 +477,16 @@ function bar(percent) {
   return make("div", "bar", inside);
 }
 function drawStatus() {
-  const code = choices.language, comes = live.coming[code], all = [];
+  const uses = live.uses || [], code = uses.find(one => live.coming[one] !== undefined) || uses.find(one => !live.here.includes(one));
+  const comes = live.coming[code], all = [], what = code === "auto" ? "what detects the language" : code && name(code);
   if (live.waits) {
     const percent = live.coming[live.waits], its = name(live.waits);
     if (percent !== undefined) all.push(`Getting ${its}, then writing what you said · ${percent}%`, bar(percent));
     else all.push(live.failed || `That sounds like ${its}.`,
-      button("pill main", "", `Get ${its} · ${languages.find(one => one.code === live.waits).size} MB`, () => tell({ do: "get", code: live.waits })),
+      button("pill main", "", live.here.includes(live.waits) ? `Add ${its}` : `Get ${its} · ${languages.find(one => one.code === live.waits).size} MB`, () => tell({ do: "get", code: live.waits })),
       button("pill", "", "No", () => tell({ do: "forget" })));
-  } else if (comes !== undefined) all.push(`Getting ${name(code)} · ${comes}%`, bar(comes));
-  else if (live.failed && !live.here.includes(code)) all.push(live.failed, button("pill", "", "Try again", () => tell({ do: "get", code })));
+  } else if (comes !== undefined) all.push(`Getting ${what} · ${comes}%`, bar(comes));
+  else if (live.failed && code) all.push(live.failed, button("pill", "", "Try again", () => tell({ do: "get", code })));
   else if (live.note) all.push(live.note);
   else if (choices.missing) all.push(choices.missing, button("pill", "", "Allow…", () => tell({ do: "allow" })));
   $("status").replaceChildren(...all);
@@ -442,7 +519,7 @@ window.bolo = news => {
   if (news.live) {
     const old = live; live = news.live;
     drawLive(old.words === undefined ? null : old); drawStatus();
-    const names = one => JSON.stringify([one.here, one.coming]);
+    const names = one => JSON.stringify([one.here, one.coming, one.uses]);
     if (!$("tongues").hidden && names(old) !== names(live)) drawNames();
   }
   if (news.said) { said.push(news.said); draw("said"); bottom(); }

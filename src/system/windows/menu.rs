@@ -30,14 +30,15 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{ICON, SHORTCUTS, folder, registered, shortcut_name, wide, with};
-use crate::mic;
+use super::{ICON, SHORTCUTS, folder, registered, wide, with};
+use crate::{mic, shortcut::Shortcut};
 
 const TURN: usize = 1;
 const COPY: usize = 2;
 const START: usize = 3;
 const QUIT: usize = 4;
 const OPEN: usize = 5;
+const FREE: usize = 6;
 const SHORTCUT: usize = 100;
 const MICROPHONE: usize = 200;
 
@@ -116,24 +117,32 @@ fn add(menu: HMENU, id: usize, title: &str, on: bool, can: bool) {
 
 pub fn open(window: HWND) {
     let microphones = mic::all();
-    let Some((settings, last)) = with(|win| (win.app.settings.clone(), win.app.last().to_owned()))
-    else {
+    let Some((settings, last, keys, how)) = with(|win| {
+        let app = &win.app;
+        let last = app.last().to_owned();
+        (app.settings.clone(), last, app.shortcut(), app.how())
+    }) else {
         return;
     };
-    let keys = shortcut_name(&settings.shortcut);
+    let mut shortcuts = SHORTCUTS.map(Shortcut::chosen).to_vec();
+    if !shortcuts.contains(&keys) {
+        shortcuts.push(keys);
+    }
     // SAFETY: the menus are ours; the last call takes them all away.
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         let line = || AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        add(menu, 0, &format!("Hold {keys} and speak"), false, false);
+        add(menu, 0, &how, false, false);
         line();
         add(menu, OPEN, "Open Bolo", false, true);
         add(menu, TURN, "On", settings.on, true);
         let list = CreatePopupMenu();
-        for (i, (_, title)) in SHORTCUTS.iter().enumerate() {
-            add(list, SHORTCUT + i, title, *title == keys, true);
+        for (i, one) in shortcuts.iter().enumerate() {
+            add(list, SHORTCUT + i, &one.title(), *one == keys, true);
         }
         AppendMenuW(menu, MF_POPUP, list as usize, wide("Shortcut").as_ptr());
+        let free = settings.hands_free;
+        add(menu, FREE, "Press once to start and stop", free, true);
         let list = CreatePopupMenu();
         let known = microphones.iter().any(|(_, id)| *id == settings.microphone);
         add(list, MICROPHONE, "The computer's choice", !known, true);
@@ -182,6 +191,13 @@ pub fn open(window: HWND) {
                 win.refresh();
             });
         }
+        FREE => {
+            with(|win| {
+                win.app.settings.hands_free = !win.app.settings.hands_free;
+                win.app.save();
+                win.refresh();
+            });
+        }
         OPEN => super::open(),
         COPY => copy(window, &last),
         START => {
@@ -204,9 +220,9 @@ pub fn open(window: HWND) {
             });
         }
         SHORTCUT.. => {
-            if let Some((name, _)) = SHORTCUTS.get(chosen - SHORTCUT) {
+            if let Some(keys) = shortcuts.get(chosen - SHORTCUT) {
                 with(|win| {
-                    win.app.settings.shortcut = (*name).into();
+                    win.app.settings.shortcut = keys.name();
                     win.app.save();
                     win.refresh();
                 });

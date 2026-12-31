@@ -11,11 +11,7 @@ use std::{
 };
 
 use crate::{
-    engine::{Listen, Voice, Which},
-    languages::{Language, find},
-    mic,
-    shelf::Shelf,
-    sixteen::Sixteen,
+    engine::Voice, languages::Language, mic, mixed::Mixed, shelf::Shelf, sixteen::Sixteen,
 };
 
 /// The language leaves the memory after this long with no speaking.
@@ -26,30 +22,30 @@ const TAIL: Duration = Duration::from_millis(250);
 const DEAF: Duration = Duration::from_secs(3);
 const LONGEST: Duration = Duration::from_secs(600);
 const TURN: Duration = Duration::from_millis(30);
-/// So many seconds of speech tell which language it is.
-const TELLS: f32 = 2.0;
 
 pub enum Job {
-    /// Open this microphone and hear this language, or any.
+    /// Open this microphone and hear these languages. `look`: find out which
+    /// of them it is.
     Begin {
         number: u64,
         microphone: String,
-        language: String,
+        languages: Vec<&'static Language>,
+        look: bool,
     },
     End,
     Cancel,
     /// Write down what waited for its language to come.
     Waited {
         number: u64,
-        language: &'static Language,
+        languages: Vec<&'static Language>,
     },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub words: String,
-    /// Its code.
-    pub language: &'static str,
+    /// Its code, or more than one: `en+bn`.
+    pub language: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,36 +115,57 @@ fn run(mut voice: Voice, todo: &Receiver<Job>, now: &Now) {
     let mut waits = Vec::new();
     loop {
         match todo.recv_timeout(IDLE) {
-            Err(RecvTimeoutError::Timeout) => voice.forget(),
+            Err(RecvTimeoutError::Timeout) => voice.keep(&[]),
             Err(RecvTimeoutError::Disconnected) => return,
             Ok(Job::Begin {
                 number,
                 microphone,
-                language,
+                languages,
+                look,
             }) => {
                 now.begin(number);
                 waits.clear();
-                let done = hear(&mut voice, &microphone, &language, todo, now, &mut waits);
-                now.done(done);
+                voice.keep(&languages);
+                let mut ear = match Ear::new(&microphone, todo, now) {
+                    Ok(ear) => ear,
+                    Err(why) => {
+                        now.done(Err(why));
+                        continue;
+                    }
+                };
+                now.done(hear(&voice, &mut ear, &languages, look, now, &mut waits));
             }
-            Ok(Job::Waited { number, language }) => {
+            Ok(Job::Waited { number, languages }) => {
                 now.begin(number);
-                let words = voice.whole(language, &waits);
-                now.done(words.map(|words| said(words, language)));
+                voice.keep(&languages);
+                now.done(written(&voice, &waits, &languages));
             }
             Ok(Job::End | Job::Cancel) => {}
         }
     }
 }
 
-fn said(words: String, language: &Language) -> Done {
-    if words.is_empty() {
-        return Done::Nothing;
+/// The words of a sound that ended.
+pub fn written(
+    voice: &Voice,
+    sound: &[f32],
+    languages: &[&'static Language],
+) -> Result<Done, String> {
+    if let [one] = languages {
+        return Ok(said(voice.whole(one, sound)?, one.code.into()));
     }
-    Done::Said(Said {
-        words,
-        language: language.code,
-    })
+    let mut mixed = Mixed::new(voice, languages, true)?.no_other();
+    mixed.hear(sound)?;
+    mixed.end()?;
+    Ok(said(mixed.words(), mixed.languages()))
+}
+
+fn said(words: String, language: String) -> Done {
+    if words.is_empty() {
+        Done::Nothing
+    } else {
+        Done::Said(Said { words, language })
+    }
 }
 
 enum Piece {
@@ -234,84 +251,46 @@ impl<'a> Ear<'a> {
     }
 }
 
-/// From opening the microphone to the last word.
+/// From the open microphone to the last word. What is said while the
+/// language is read waits.
 fn hear(
-    voice: &mut Voice,
-    microphone: &str,
-    code: &str,
-    todo: &Receiver<Job>,
+    voice: &Voice,
+    ear: &mut Ear,
+    languages: &[&'static Language],
+    look: bool,
     now: &Now,
     waits: &mut Vec<f32>,
 ) -> Result<Done, String> {
-    // First the microphone: what is said while the language is read waits.
-    let mut ear = Ear::new(microphone, todo, now)?;
-    let (mut sound, mut end) = (Vec::new(), false);
-    let language = match find(code) {
-        Some(one) => one,
-        // Listen until it is clear which one it is.
-        None => loop {
-            let new = match ear.next() {
-                Piece::Cancel => return Ok(Done::Nothing),
-                Piece::Sound(new) => new,
-                Piece::End(new) => {
-                    end = true;
-                    new
-                }
-            };
-            let half = |count: usize| count / 8000;
-            let look = half(sound.len()) != half(sound.len() + new.len());
-            sound.extend(new);
-            if !end && !(look && voice.speech(&sound)? >= TELLS) {
-                continue;
-            }
-            match voice.which(&sound)? {
-                Which::Here(one) => break one,
-                Which::None if !end => {}
-                Which::None if ear.deaf() => return Err(crate::system::NO_SOUND.into()),
-                Which::None => return Ok(Done::Nothing),
-                // The rest of it is to be written later too.
-                Which::Missing(one) => {
-                    while !end {
-                        match ear.next() {
-                            Piece::Cancel => return Ok(Done::Nothing),
-                            Piece::Sound(new) => sound.extend(new),
-                            Piece::End(new) => {
-                                sound.extend(new);
-                                end = true;
-                            }
-                        }
-                    }
-                    *waits = sound;
-                    return Ok(Done::Missing(one));
-                }
-            }
-        },
-    };
-    let mut listen = Listen::new(voice.models(language)?, language)?;
-    listen.hear(&sound);
+    let mut mixed = Mixed::new(voice, languages, look)?;
+    let mut end = false;
     while !end {
-        match ear.next() {
+        let sound = match ear.next() {
             Piece::Cancel => return Ok(Done::Nothing),
-            Piece::Sound(new) => listen.hear(&new),
-            Piece::End(new) => {
-                listen.hear(&new);
+            Piece::Sound(sound) => sound,
+            Piece::End(sound) => {
                 end = true;
+                sound
             }
-        }
-        show(now, &listen);
+        };
+        mixed.hear(&sound)?;
+        show(now, &mixed);
     }
     if ear.deaf() {
         return Err(crate::system::NO_SOUND.into());
     }
-    listen.end();
-    show(now, &listen);
-    Ok(said(listen.words(), language))
+    if let Some(one) = mixed.end()? {
+        *waits = mixed.sound();
+        return Ok(Done::Missing(one));
+    }
+    show(now, &mixed);
+    Ok(said(mixed.words(), mixed.languages()))
 }
 
-fn show(now: &Now, listen: &Listen) {
+fn show(now: &Now, mixed: &Mixed) {
+    let (words, steady) = (mixed.words(), mixed.steady());
     let mut heard = now.lock();
-    heard.words = listen.words();
-    heard.steady = listen.steady().to_owned();
+    heard.words = words;
+    heard.steady = steady;
 }
 
 /// How loud speech is, with quiet speech still well above nothing.

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::{
     app::App,
     languages::{ALL, AUTO, QUIET, needs},
+    shortcut::Shortcut,
     store::{List, Note},
 };
 
@@ -27,6 +28,8 @@ pub enum Ask {
     Language {
         code: String,
     },
+    /// Find out which language is spoken, or not any more.
+    Auto,
     /// Bring this language.
     Get {
         code: String,
@@ -52,9 +55,15 @@ pub enum Ask {
         place: usize,
         note: Note,
     },
-    /// The missing language is not wanted.
+    /// The missing language is not wanted: write it with those that are here.
     Forget,
     On,
+    /// Press the keys once and again, or hold them.
+    Free,
+    /// The user chooses new keys now, or is done.
+    Record {
+        on: bool,
+    },
     Shortcut {
         name: String,
     },
@@ -87,7 +96,8 @@ pub enum System {
 /// What only the system knows.
 pub struct Around {
     pub name: &'static str,
-    pub shortcuts: Vec<(&'static str, &'static str)>,
+    /// The shortcuts to choose from, beside the user's own.
+    pub shortcuts: &'static [&'static str],
     pub starts: bool,
     /// What is not allowed yet.
     pub missing: Option<&'static str>,
@@ -96,12 +106,24 @@ pub struct Around {
 /// Everything but the notes.
 pub fn choices(app: &App, around: &Around) -> Value {
     let settings = &app.settings;
+    let title = |name: &&str| {
+        (
+            Shortcut::chosen(name).name(),
+            Shortcut::chosen(name).title(),
+        )
+    };
+    let shortcuts: Vec<_> = around.shortcuts.iter().map(title).collect();
     json!({
         "system": around.name,
         "language": settings.language,
         "on": settings.on,
-        "shortcut": settings.shortcut,
-        "shortcuts": around.shortcuts,
+        "auto": settings.auto,
+        "ticked": settings.languages,
+        "shortcut": app.shortcut().name(),
+        "keys": app.shortcut().title(),
+        "how": app.how(),
+        "free": settings.hands_free,
+        "shortcuts": shortcuts,
         "microphone": settings.microphone,
         "microphones": crate::mic::all(),
         "look": settings.look,
@@ -118,11 +140,10 @@ pub fn all(app: &App, around: &Around) -> Value {
         sum.div_ceil(1_000_000)
     };
     let language = |code: &str, name: &str, own: &str, file: &str| json!({ "code": code, "name": name, "own": own, "size": size(code), "file": file });
-    let mut languages = vec![language(AUTO, "Auto", "Finds out what you speak", "")];
-    languages.extend(
-        ALL.iter()
-            .map(|one| language(one.code, one.name, one.own, one.file().name)),
-    );
+    let languages: Vec<_> = ALL
+        .iter()
+        .map(|one| language(one.code, one.name, one.own, one.file().name))
+        .collect();
     json!({
         "languages": languages,
         "said": app.store.said,
@@ -145,6 +166,7 @@ pub fn live(app: &App) -> Value {
         "words": words,
         "level": (level * 50.0).round() / 50.0,
         "note": app.noted(),
+        "uses": app.codes(),
         "waits": app.waits.map(|one| one.code),
         "here": here,
         "coming": coming,

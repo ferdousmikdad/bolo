@@ -1,6 +1,7 @@
 //! Bolo on the Mac.
 
 mod bubble;
+mod hot;
 mod launch;
 mod menu;
 #[cfg(debug_assertions)]
@@ -31,6 +32,7 @@ use objc2_foundation::{NSBundle, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use crate::{
     app::{App, Places},
     page::{self, Around, Ask, System},
+    shortcut::{GLOBE, KEY, Shortcut},
 };
 
 pub const NO_SOUND: &str = "I hear nothing. Allow Bolo in System Settings, Microphone.";
@@ -39,12 +41,8 @@ const PASSWORD: &str = "A password is being typed, so I do not listen.";
 const MOVED: &str = "You changed the window. The words are in Bolo's window.";
 const FRAME: f64 = 0.03;
 
-/// The shortcuts: name in the settings, and for the user.
-pub const SHORTCUTS: [(&str, &str); 3] = [
-    ("control+option", "Control + Option"),
-    ("right-command", "Right Command"),
-    ("fn", "Fn (Globe)"),
-];
+/// The shortcuts to choose from. The user can have any other.
+pub const SHORTCUTS: [&str; 4] = ["control+option", "right-option", "right-command", "fn"];
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -79,6 +77,8 @@ struct Mac {
     monitor: Option<Retained<AnyObject>>,
     /// The same for keys pressed in Bolo's own window.
     _own: Option<Retained<AnyObject>>,
+    /// The shortcut that macOS keeps for Bolo, if it has a key of its own.
+    hot: Option<(Shortcut, Option<hot::Hot>)>,
     bubble: bubble::Bubble,
     menu: menu::Menu,
     /// Made when it is first opened.
@@ -120,8 +120,10 @@ impl Mac {
 
     fn frame(&mut self) {
         let now = self.now();
-        self.app
-            .keys(shortcut_down(&self.app.settings.shortcut), now);
+        if NSEvent::pressedMouseButtons() != 0 {
+            self.app.click();
+        }
+        self.app.keys(shortcut_down(&self.app.shortcut()), now);
         let heard = self.app.hears();
         let front = front();
         // Then the words are for Bolo's own window.
@@ -184,7 +186,8 @@ impl Mac {
     }
 
     /// Show the choices as they are now.
-    fn refresh(&self) {
+    fn refresh(&mut self) {
+        self.take_keys();
         self.menu.look(self.app.settings.on);
         if let Some(window) = &self.window {
             window.look(&self.app.settings.look);
@@ -193,13 +196,41 @@ impl Mac {
         }
     }
 
-    fn keys_changed(&mut self, kind: NSEventType) {
-        // Which key it was is not asked.
-        if kind == NSEventType::KeyDown {
-            self.app.other_key();
-        } else if self.timer.is_none() {
-            let down = shortcut_down(&self.app.settings.shortcut);
-            self.app.keys(down, self.now());
+    /// Have macOS keep the shortcut for Bolo, or give it back.
+    fn take_keys(&mut self) {
+        let keys = self.app.takes_keys().then(|| self.app.shortcut());
+        if self.hot.as_ref().map(|(keys, _)| *keys) == keys {
+            return;
+        }
+        // The old one first.
+        self.hot = None;
+        self.hot = keys.map(|keys| (keys, hot::Hot::new(&keys)));
+        if let Some((keys, None)) = &self.hot
+            && keys.code().is_some()
+        {
+            self.note("Another program has these keys. Choose others.");
+        }
+    }
+
+    /// The shortcut's own key went down, with all that belongs to it.
+    fn pressed(&mut self) {
+        self.app.keys(true, self.now());
+        self.wake();
+    }
+
+    fn keys_changed(&mut self, event: &NSEvent) {
+        // Which key it was is not asked, only whether it is Escape.
+        if event.r#type() == NSEventType::KeyDown {
+            const ESCAPE: u16 = 53;
+            self.app.other_key(event.keyCode() == ESCAPE);
+        } else {
+            // As they were then: a short press may be over by now.
+            let flags = event.modifierFlags().0 as u64;
+            let hand = hand(CGEventFlags(flags), |place| flags & SIDES[place] != 0);
+            let keys = self.app.shortcut();
+            if keys.code().is_none() {
+                self.app.keys(keys.held(hand), self.now());
+            }
         }
         self.wake();
     }
@@ -212,7 +243,7 @@ impl Mac {
                 let event = unsafe { event.as_ref() };
                 // What Bolo writes comes by here too.
                 if !write::is_ours(event) {
-                    with(|mac| mac.keys_changed(event.r#type()));
+                    with(|mac| mac.keys_changed(event));
                 }
             });
             self.monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(KEYS, &block);
@@ -227,8 +258,7 @@ const KEYS: NSEventMask = NSEventMask(NSEventMask::FlagsChanged.0 | NSEventMask:
 fn watch_own() -> Option<Retained<AnyObject>> {
     let block = RcBlock::new(|event: NonNull<NSEvent>| {
         // SAFETY: macOS gives a live event.
-        let kind = unsafe { event.as_ref() }.r#type();
-        with(|mac| mac.keys_changed(kind));
+        with(|mac| mac.keys_changed(unsafe { event.as_ref() }));
         event.as_ptr()
     });
     // SAFETY: each event is given back as it came.
@@ -238,7 +268,7 @@ fn watch_own() -> Option<Retained<AnyObject>> {
 fn around() -> Around {
     Around {
         name: "mac",
-        shortcuts: SHORTCUTS.to_vec(),
+        shortcuts: &SHORTCUTS,
         starts: menu::starts_with_computer(),
         missing: menu::missing().map(|(what, _)| what),
     }
@@ -251,6 +281,9 @@ fn closed() {
         if mac.app.by_hand() {
             mac.app.ask(Ask::End, mac.now());
         }
+        mac.app.record(false);
+        mac.take_keys();
+        mac.wake();
     });
 }
 
@@ -263,7 +296,11 @@ fn asked(text: &str) {
     let chosen = matches!(
         ask,
         Ask::Language { .. }
+            | Ask::Auto
+            | Ask::Get { .. }
             | Ask::On
+            | Ask::Free
+            | Ask::Record { .. }
             | Ask::Shortcut { .. }
             | Ask::Microphone { .. }
             | Ask::Look { .. }
@@ -316,30 +353,45 @@ fn every(seconds: f64, what: impl Fn() + 'static) -> Retained<NSTimer> {
     }
 }
 
-const MODIFIERS: CGEventFlags = CGEventFlags(
-    CGEventFlags::MaskControl.0
-        | CGEventFlags::MaskAlternate.0
-        | CGEventFlags::MaskShift.0
-        | CGEventFlags::MaskCommand.0
-        | CGEventFlags::MaskSecondaryFn.0,
-);
+/// For the left and the right Control, Option, Shift and Command: its bit in
+/// an event, and its number on the keyboard.
+const SIDES: [u64; 8] = [0x1, 0x2000, 0x20, 0x40, 0x2, 0x4, 0x8, 0x10];
+const CODES: [u16; 8] = [59, 62, 58, 61, 56, 60, 55, 54];
 
-fn held() -> CGEventFlags {
-    CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState) & MODIFIERS
+/// What is held, as `Shortcut` counts it. `down`: whether the one at this
+/// place of `SIDES` is.
+fn hand(flags: CGEventFlags, down: impl Fn(usize) -> bool) -> u16 {
+    let kinds = [
+        CGEventFlags::MaskControl,
+        CGEventFlags::MaskAlternate,
+        CGEventFlags::MaskShift,
+        CGEventFlags::MaskCommand,
+    ];
+    let mut hand = 0;
+    for (place, kind) in kinds.into_iter().enumerate() {
+        if flags & kind == kind {
+            let left = u16::from(down(2 * place));
+            let right = u16::from(down(2 * place + 1));
+            // One that a program made has no side.
+            let side = (left | right << 1).max(1);
+            hand |= side << (2 * place);
+        }
+    }
+    if flags & CGEventFlags::MaskSecondaryFn == CGEventFlags::MaskSecondaryFn {
+        hand |= GLOBE;
+    }
+    hand
 }
 
 /// Whether the keys of the shortcut are down, and no other such key.
-fn shortcut_down(name: &str) -> bool {
-    const RIGHT_COMMAND: u16 = 54;
-    let held = held();
-    match name {
-        "fn" => held == CGEventFlags::MaskSecondaryFn,
-        "right-command" => {
-            held == CGEventFlags::MaskCommand
-                && CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, RIGHT_COMMAND)
-        }
-        _ => held == CGEventFlags::MaskControl | CGEventFlags::MaskAlternate,
+fn shortcut_down(keys: &Shortcut) -> bool {
+    const HAND: CGEventSourceStateID = CGEventSourceStateID::HIDSystemState;
+    let down = |code| CGEventSource::key_state(HAND, code);
+    let mut hand = hand(CGEventSource::flags_state(HAND), |place| down(CODES[place]));
+    if keys.code().is_some_and(down) {
+        hand |= KEY;
     }
+    keys.held(hand)
 }
 
 fn secret() -> bool {
@@ -416,6 +468,7 @@ fn launched(mtm: MainThreadMarker) {
         timer: None,
         monitor: None,
         _own: watch_own(),
+        hot: None,
         bubble: bubble::Bubble::new(mtm),
         menu: menu::Menu::new(mtm),
         window: None,
@@ -431,6 +484,7 @@ fn launched(mtm: MainThreadMarker) {
         mac.app.save();
     }
     mac.menu.look(mac.app.settings.on);
+    mac.take_keys();
     menu::ask_microphone();
     let quiet = std::env::args().any(|word| word == "--quiet");
     let seen = mac.watch();
@@ -459,13 +513,7 @@ fn opened_again(mtm: MainThreadMarker) {
 }
 
 fn hello(mac: &mut Mac) {
-    let keys = shortcut_name(&mac.app.settings.shortcut);
-    mac.note(&format!("Bolo is ready. Hold {keys} and speak."));
-}
-
-pub fn shortcut_name(name: &str) -> &'static str {
-    let found = SHORTCUTS.iter().find(|(one, _)| *one == name);
-    found.unwrap_or(&SHORTCUTS[0]).1
+    mac.note(&format!("Bolo is ready. {}.", mac.app.how()));
 }
 
 /// Look once a second until it is allowed, then never again.
@@ -487,4 +535,27 @@ fn wait_for_permission() {
             timer.invalidate();
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_side_of_a_key_is_seen() {
+        let seen = |kinds: CGEventFlags, bits: u64| {
+            let flags = CGEventFlags(kinds.0 | bits);
+            hand(flags, |place| flags.0 & SIDES[place] != 0)
+        };
+        let (option, control) = (CGEventFlags::MaskAlternate, CGEventFlags::MaskControl);
+        let held = |name, hand| Shortcut::chosen(name).held(hand);
+        assert!(held("right-option", seen(option, 0x40)));
+        assert!(!held("right-option", seen(option, 0x20)));
+        assert!(held("left-option", seen(option, 0x20)));
+        assert!(held("control+option", seen(control | option, 0x2020)));
+        // Made by a program, with no side.
+        assert!(held("option", seen(option, 0)));
+        assert!(held("fn", seen(CGEventFlags::MaskSecondaryFn, 0)));
+        assert_eq!(seen(CGEventFlags::empty(), 0x20), 0);
+    }
 }

@@ -12,7 +12,7 @@ use windows::Win32::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, SendInput, VK_LCONTROL,
+    KEYEVENTF_UNICODE, SendInput, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RSHIFT,
 };
 
 fn event(key: u16, unit: u16, flags: u32) -> INPUT {
@@ -47,8 +47,8 @@ pub fn let_go(held: &[u16]) {
     const NOTHING: u16 = 0xE8;
     let mut events = vec![event(NOTHING, 0, 0), event(NOTHING, 0, KEYEVENTF_KEYUP)];
     for key in held {
-        // The left Ctrl is the only one that is not an extended key.
-        let more = if *key == VK_LCONTROL {
+        // Those on the right side are extended keys, and both Windows keys.
+        let more = if matches!(*key, VK_LCONTROL | VK_LMENU | VK_LSHIFT | VK_RSHIFT) {
             0
         } else {
             KEYEVENTF_EXTENDEDKEY

@@ -2,17 +2,23 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::languages::{AUTO, find};
+use crate::languages::{AUTO, Language, find};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub on: bool,
-    /// Which of the system's shortcuts, by its name there.
+    /// The keys, as `Shortcut` names them. Empty: those usual on the system.
     pub shortcut: String,
+    /// Press the keys once to start and again to stop, and hold nothing.
+    pub hands_free: bool,
     /// Empty: the computer's own choice.
     pub microphone: String,
-    /// The language's code, or `auto`.
+    /// The code of the one language, when it is not to be found out.
     pub language: String,
+    /// Find out which of the user's languages is spoken.
+    pub auto: bool,
+    /// The codes of those the user speaks: at least one.
+    pub languages: Vec<String>,
     /// `computer`, `light` or `dark`.
     pub look: String,
     /// It was started before.
@@ -24,8 +30,11 @@ impl Default for Settings {
         Self {
             on: true,
             shortcut: String::new(),
+            hands_free: false,
             microphone: String::new(),
             language: "en".into(),
+            auto: false,
+            languages: vec!["en".into()],
             look: "computer".into(),
             known: false,
         }
@@ -44,8 +53,17 @@ impl Settings {
                 "on" => all.on = value != "no",
                 "shortcut" => all.shortcut = value.into(),
                 "microphone" => all.microphone = value.into(),
-                "language" if value == AUTO || find(value).is_some() => {
-                    all.language = value.into();
+                "hands_free" => all.hands_free = value == "yes",
+                // As it was written before.
+                "language" if value == AUTO => all.auto = true,
+                "language" if find(value).is_some() => all.language = value.into(),
+                "auto" => all.auto = value == "yes",
+                "languages" => {
+                    let known = value.split(' ').filter(|code| find(code).is_some());
+                    let known: Vec<String> = known.map(str::to_owned).collect();
+                    if !known.is_empty() {
+                        all.languages = known;
+                    }
                 }
                 "look" => all.look = value.into(),
                 "known" => all.known = value == "yes",
@@ -59,14 +77,52 @@ impl Settings {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let line = |text: &str| text.replace(['\n', '\r'], " ");
         format!(
-            "on={}\nshortcut={}\nmicrophone={}\nlanguage={}\nlook={}\nknown={}\n",
+            "on={}\nshortcut={}\nhands_free={}\nmicrophone={}\nlanguage={}\nauto={}\nlanguages={}\nlook={}\nknown={}\n",
             yes(self.on),
             line(&self.shortcut),
+            yes(self.hands_free),
             line(&self.microphone),
             line(&self.language),
+            yes(self.auto),
+            line(&self.languages.join(" ")),
             line(&self.look),
             yes(self.known)
         )
+    }
+
+    /// All that may be spoken now.
+    pub fn spoken(&self) -> Vec<&'static Language> {
+        let codes = if self.auto {
+            &self.languages[..]
+        } else {
+            std::slice::from_ref(&self.language)
+        };
+        codes.iter().filter_map(|code| find(code)).collect()
+    }
+
+    /// The user chose this language: the only one, or one more of those to be
+    /// found out, or one less.
+    pub fn choose(&mut self, code: &str) {
+        if find(code).is_none() {
+            return;
+        }
+        if !self.auto {
+            self.language = code.into();
+        } else if !self.languages.iter().any(|one| one == code) {
+            self.languages.push(code.into());
+        } else if self.languages.len() > 1 {
+            self.languages.retain(|one| one != code);
+        }
+    }
+
+    pub fn turn_auto(&mut self) {
+        self.auto = !self.auto;
+        let has = self.languages.contains(&self.language);
+        if self.auto && !has {
+            self.languages.push(self.language.clone());
+        } else if !self.auto && !has {
+            self.language = self.languages[0].clone();
+        }
     }
 
     pub fn save(&self, file: &PathBuf) {
@@ -86,13 +142,38 @@ mod tests {
         let some = Settings {
             on: false,
             shortcut: "fn".into(),
+            hands_free: true,
             microphone: "a=b".into(),
             language: "no-Bokmål".into(),
+            auto: true,
+            languages: vec!["en".into(), "bn".into()],
             look: "dark".into(),
             known: true,
         };
         assert_eq!(Settings::from_text(&some.text()), some);
         assert_eq!(Settings::from_text("bad"), Settings::default());
         assert_eq!(Settings::from_text("language=xx").language, "en");
+        assert_eq!(Settings::from_text("languages=xx").languages, ["en"]);
+        let old = Settings::from_text("language=auto");
+        assert!(old.auto && old.language == "en");
+    }
+
+    #[test]
+    fn languages_are_chosen_one_or_many() {
+        let mut some = Settings::default();
+        let codes = |some: &Settings| some.spoken().iter().map(|one| one.code).collect::<Vec<_>>();
+        some.choose("bn");
+        assert_eq!(codes(&some), ["bn"]);
+        some.turn_auto();
+        assert_eq!(codes(&some), ["en", "bn"]);
+        some.choose("de");
+        some.choose("bn");
+        assert_eq!(codes(&some), ["en", "de"]);
+        // One always stays.
+        some.choose("en");
+        some.choose("de");
+        assert_eq!(codes(&some), ["de"]);
+        some.turn_auto();
+        assert_eq!(codes(&some), ["de"]);
     }
 }

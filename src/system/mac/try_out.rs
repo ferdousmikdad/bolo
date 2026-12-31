@@ -11,7 +11,8 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, ns_string};
 
-use super::{every, held, shortcut_down, write};
+use super::{every, shortcut_down, write};
+use crate::shortcut::Shortcut;
 
 const WORDS: &str = "তোমার দেশের জন্য কি করতে পারো ঘণ্টায় ক্রেডিট ";
 
@@ -94,7 +95,10 @@ pub fn run() {
                 writer.write(WORDS.into());
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(500));
-                    println!("held while writing: {}", shortcut_down("") && held().0 != 0);
+                    println!(
+                        "held while writing: {}",
+                        shortcut_down(&Shortcut::chosen("control+option"))
+                    );
                     hold(false);
                     drop(writer);
                 });

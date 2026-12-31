@@ -9,14 +9,15 @@
   Free and open source, for Mac and Windows. 78 languages and scripts.
 </p>
 
-Bolo is a small dictation app. Speak in its window and keep what you said, or hold a key in any other app and your words are typed there. Speech is recognised on your own computer: there is no account and no cloud service.
+Bolo is a small dictation app. Speak in its window and keep what you said, or use a shortcut in any other app and your words are typed there. Speech is recognised on your own computer: there is no account and no cloud service.
 
 ## Features
 
 - **Small.** The app holds no speech model. It downloads English when it first starts (33 MB), and other languages when you choose them (30 to 40 MB each).
 - **Everything you said**, in one place: copy, edit or delete it at any time.
 - **Saved for later:** keep a transcript or write a note. Notes can always be edited and save themselves.
-- **Auto** finds out which language you speak, and offers to download it if it is not there yet.
+- **Several languages at once.** Turn on *Detect the language* and tick the ones you speak, for example English and Bengali. Bolo moves between them when you pause. If you speak one you did not tick, it offers to add it.
+- **Your own shortcut:** hold it while you speak, or press it once to start and again to stop.
 - **Types in other apps** while you speak, with punctuation. The newest few words wait until they are certain.
 - **Offline** once a language is downloaded.
 - **Stays out of password fields.** Bolo does not listen while a password is being typed.
@@ -26,20 +27,22 @@ Bolo is a small dictation app. Speak in its window and keep what you said, or ho
 
 **In Bolo:** press the microphone, speak, and press it again when you are done. Escape throws it away. Choose the language in the same box.
 
-**In any other app:** click into a text field, hold the shortcut, speak, and let go.
+**In any other app:** click into a text field, hold the shortcut, speak, and let go. With *Press once to start and stop* turned on in the settings, press it once, speak with your hands free, and press it again.
 
 | | Default shortcut | Other choices |
 |---|---|---|
-| **Mac** | Control + Option | Right Command, Fn (Globe) |
-| **Windows** | Ctrl + Win | Right Ctrl |
+| **Mac** | Control + Option | Right Option, Right Command, Fn (Globe), or your own |
+| **Windows** | Ctrl + Win | Right Ctrl, or your own |
 
-Press any other key while speaking to stop the typing. The settings let you change the shortcut, the microphone and light or dark, and choose whether Bolo starts with the computer. Closing the window leaves Bolo running, so the shortcut keeps working.
+Your own shortcut can be Control, Option, Shift or Command (on Windows Ctrl, Alt, Shift or Win) alone or together, any of these with a letter, number or Space, or an F key.
+
+Press any other key while you hold the shortcut to stop the typing; with the press-once setting, press Escape. The settings also hold the microphone, light or dark, and whether Bolo starts with the computer. Closing the window leaves Bolo running, so the shortcut keeps working.
 
 On a Mac, Bolo needs *Microphone* to hear you and, only for typing in other apps, *Accessibility*. Both are in **System Settings > Privacy & Security**.
 
 ## What is kept, and where
 
-What you say and your notes are saved in a file on your computer, so you can find them again. They are never sent anywhere. The sound is never saved. The microphone is open only while you hold the key or while the microphone button is on. Bolo uses the internet only to download languages from Hugging Face, and checks each file.
+What you say and your notes are saved in a file on your computer, so you can find them again. They are never sent anywhere. The sound is never saved. The microphone is open only while you hold the shortcut, or from the press that starts it to the one that stops it, and at most 10 minutes at a time. Bolo uses the internet only to download languages from Hugging Face, and checks each file.
 
 | | Words and notes | Languages |
 |---|---|---|
@@ -54,7 +57,7 @@ What you say and your notes are saved in a file on your computer, so you can fin
 ## Limitations
 
 - It makes mistakes. The engine's authors report these word error rates on FLEURS and Common Voice 17: English 7.8% and 13.5%, Bengali 14.4% and 9.9%. [Their full table](https://github.com/dkaraush/tinyasr#models) has the other languages. Expect more errors with background noise.
-- Auto needs about two seconds of speech, and can mix up languages that sound alike.
+- Detecting the language takes a second or two of speech, and can mix up languages that sound alike. Bolo looks for another language only after a short pause (about half a second), not in the middle of a sentence: an English word inside a Bengali sentence is written in Bengali letters.
 - On Windows, Bolo cannot type into programs that run as administrator unless Bolo does too.
 
 ## Speech model and credits
@@ -97,7 +100,7 @@ rustup target add x86_64-pc-windows-gnu
 sh installer/windows/build.sh  # target/installer/Bolo-Setup.exe
 ```
 
-To try a language on a 16-bit WAV recording, without a microphone (`auto` finds the language out):
+To try a language on a 16-bit WAV recording, without a microphone (`en+bn` for both):
 
 ```sh
 cargo run --release -- --file sound.wav bn
@@ -109,7 +112,9 @@ cargo run --release -- --file sound.wav bn
 |---|---|
 | `src/app.rs` | The main logic, shared by both systems |
 | `src/page.html`, `src/page.rs` | The window, shared by both systems |
+| `src/shortcut.rs` | The keys that can be a shortcut |
 | `src/worker.rs`, `src/mic.rs`, `src/engine.rs` | Microphone and speech recognition |
+| `src/mixed.rs` | Moving between languages |
 | `src/languages.rs`, `src/shelf.rs` | The languages and their download |
 | `src/store.rs` | What was said, and the notes |
 | `src/system/` | Window, shortcut, on-screen bubble, menu and typing for each system |
