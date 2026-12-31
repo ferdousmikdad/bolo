@@ -90,6 +90,10 @@ pub enum System {
     Allow,
     /// Move the window with the mouse.
     Drag,
+    /// Make a large window of the small panel, or the other way round.
+    Resize,
+    /// Put the panel away.
+    Close,
     Quit,
 }
 

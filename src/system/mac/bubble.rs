@@ -56,6 +56,8 @@ impl Bubble {
         panel.setHasShadow(true);
         panel.setIgnoresMouseEvents(true);
         panel.setHidesOnDeactivate(false);
+        // It stays when Bolo's window is put away.
+        panel.setCanHide(false);
         // Above full-screen apps.
         panel.setLevel(1000);
         panel.setCollectionBehavior(

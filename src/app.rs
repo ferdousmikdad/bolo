@@ -173,7 +173,8 @@ impl App {
 
     /// Whether the keys of the shortcut are down, and nothing else with them.
     pub fn keys(&mut self, down: bool, now: Duration) {
-        if self.by_hand || self.records {
+        // What the button began, a press can end too.
+        if self.records || self.by_hand && !self.settings.hands_free {
             return;
         }
         if self.stage == Stage::Spoiled {
@@ -222,13 +223,14 @@ impl App {
 
     /// Another key: it was a shortcut, or the user wants to stop.
     pub fn other_key(&mut self, escape: bool) {
-        if self.by_hand || self.records {
+        if self.records {
             return;
         }
         if let Some(press) = &mut self.pressed {
             press.alone = false;
         }
         match self.stage {
+            _ if self.by_hand => {}
             Stage::Down(_) => self.stage = Stage::Spoiled,
             // With free hands one can type and speak.
             Stage::Hearing if escape || !self.settings.hands_free => self.stop(),
@@ -631,11 +633,10 @@ mod tests {
         let now = Now::default();
         let shelf = Shelf::new(folder.clone());
         let (settings, words) = (folder.join("settings.txt"), folder.join("words.json"));
-        (
-            App::with(settings, words, shelf, jobs, now.clone()),
-            todo,
-            now,
-        )
+        let mut app = App::with(settings, words, shelf, jobs, now.clone());
+        // Most of these hold the key.
+        app.settings.hands_free = false;
+        (app, todo, now)
     }
 
     fn fine() -> Result<(), String> {
@@ -728,7 +729,7 @@ mod tests {
     #[test]
     fn one_press_starts_and_another_stops() {
         let (mut app, todo, now) = app();
-        app.ask(Ask::Free, ms(0));
+        app.settings.hands_free = true;
         app.keys(true, ms(100));
         app.tick(ms(500), fine);
         assert!(todo.try_recv().is_err() && app.busy());
@@ -762,6 +763,15 @@ mod tests {
         app.other_key(true);
         assert!(!app.busy());
         assert!(matches!(todo.try_iter().last(), Some(Job::Cancel)));
+        // What the button began, a press ends.
+        app.ask(Ask::Speak, ms(2500));
+        app.tick(ms(2500), fine);
+        app.keys(false, ms(2530));
+        assert!(app.hears() && app.by_hand());
+        app.keys(true, ms(2600));
+        app.keys(false, ms(2700));
+        assert!(app.ends());
+        app.ask(Ask::Cancel, ms(2800));
         // Held for long it is no press.
         app.keys(true, ms(3000));
         app.keys(false, ms(4100));

@@ -1,5 +1,8 @@
-//! Bolo's window and the page in it. It is made when it is first opened;
-//! closing it leaves Bolo running.
+//! Bolo's window and the page in it: a small panel under its icon in the menu
+//! bar, or a large window. It is made when it is first opened; closing it
+//! leaves Bolo running.
+
+use std::time::{Duration, Instant};
 
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -8,8 +11,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSScreen, NSWindow, NSWindowButton,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSNotification, NSNumber, NSObjectNSKeyValueCoding, NSPoint, NSRect, NSSize, NSString,
@@ -38,6 +41,11 @@ define_class!(
         fn closes(&self, _: &NSNotification) {
             super::closed();
         }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn left(&self, _: &NSNotification) {
+            super::left();
+        }
     }
 
     // SAFETY: the method has the arguments the protocol gives.
@@ -62,11 +70,29 @@ pub struct Window {
     live: Value,
     /// The page is there and listens.
     ready: bool,
+    small: bool,
+    /// When it was put away.
+    away: Option<Instant>,
+    /// What the page shall show once it is there.
+    first: Option<Value>,
 }
+
+/// The size of the panel, and how far it stays from the edges.
+const PANEL: NSSize = NSSize {
+    width: 400.0,
+    height: 580.0,
+};
+const EDGE: f64 = 8.0;
+const LARGE: NSSize = NSSize {
+    width: 1020.0,
+    height: 700.0,
+};
+/// Where macOS keeps the place of the large window.
+const NAME: &str = "Bolo";
 
 impl Window {
     pub fn new(mtm: MainThreadMarker) -> Self {
-        let area = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1020.0, 700.0));
+        let area = NSRect::new(NSPoint::new(0.0, 0.0), PANEL);
         // SAFETY: the usual way to make a window. It is kept, so closing it
         // must not free it.
         let window = unsafe {
@@ -75,8 +101,6 @@ impl Window {
                 area,
                 NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable
                     | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
@@ -87,7 +111,11 @@ impl Window {
         window.setTitle(ns_string!("Bolo"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
-        window.setContentMinSize(NSSize::new(760.0, 480.0));
+        // It has no icon in the Dock, so it comes to where the user is.
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::MoveToActiveSpace
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
         window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
         // SAFETY: the usual way to make a page; the names are macOS's own.
         let (page, hears) = unsafe {
@@ -111,22 +139,110 @@ impl Window {
         };
         window.setContentView(Some(&page));
         window.setDelegate(Some(ProtocolObject::from_ref(&*hears)));
-        window.center();
-        // Where the user left it.
-        window.setFrameAutosaveName(ns_string!("Bolo"));
         Self {
             window,
             page,
             _hears: hears,
             live: Value::Null,
             ready: false,
+            small: true,
+            away: None,
+            first: None,
         }
     }
 
-    pub fn open(&self) {
+    pub fn small(&self) -> bool {
+        self.small
+    }
+
+    /// The panel, under the icon at this place on the screen.
+    pub fn open_small(&mut self, icon: Option<NSRect>) {
+        self.shape(true);
+        if let Some(place) = under(icon, self.window.mtm()) {
+            self.window.setFrame_display(place, true);
+        }
+        self.front();
+    }
+
+    pub fn open_large(&mut self) {
+        if self.small || !self.visible() {
+            self.shape(false);
+            // Where the user left it.
+            if !self.window.setFrameUsingName(&NSString::from_str(NAME)) {
+                self.window.setContentSize(LARGE);
+                self.window.center();
+            }
+        }
+        self.front();
+    }
+
+    fn shape(&mut self, small: bool) {
+        self.keep_place();
+        self.small = small;
+        // Not to be made small in the Dock, where it has no icon.
+        let more = NSWindowStyleMask::Resizable;
+        let mask = self.window.styleMask();
+        self.window.setStyleMask(if small {
+            NSWindowStyleMask(mask.0 & !more.0)
+        } else {
+            mask | more
+        });
+        for button in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = self.window.standardWindowButton(button) {
+                button.setHidden(small);
+            }
+        }
+        self.window.setMovable(!small);
+        // The panel is above all others, as a menu is.
+        self.window.setLevel(if small { 101 } else { 0 });
+        self.window.setContentMinSize(if small {
+            PANEL
+        } else {
+            NSSize::new(760.0, 480.0)
+        });
+        self.tell(&serde_json::json!({ "small": small }));
+    }
+
+    /// Of the large one, for the next time.
+    pub fn keep_place(&self) {
+        if !self.small && self.visible() {
+            self.window.saveFrameUsingName(&NSString::from_str(NAME));
+        }
+    }
+
+    /// Put it away, and the program before it is in front again.
+    pub fn hide(&mut self) {
+        self.keep_place();
+        self.window.orderOut(None);
+        self.away = Some(Instant::now());
         let application = NSApplication::sharedApplication(self.window.mtm());
-        // From now on it is in the Dock like any other.
-        application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        if application.isActive() {
+            application.hide(None);
+        }
+    }
+
+    /// Just now: then the same click that put it away does not open it again.
+    pub fn just_away(&self) -> bool {
+        self.away
+            .is_some_and(|away| away.elapsed() < Duration::from_millis(300))
+    }
+
+    /// Open this part of the page, now or when it is there.
+    pub fn go_to(&mut self, part: &str) {
+        let news = serde_json::json!({ "open": part });
+        if self.ready {
+            self.run(&news);
+        } else {
+            self.first = Some(news);
+        }
+    }
+
+    fn front(&self) {
+        let application = NSApplication::sharedApplication(self.window.mtm());
         #[allow(deprecated)]
         application.activateIgnoringOtherApps(true);
         self.window.makeKeyAndOrderFront(None);
@@ -164,7 +280,10 @@ impl Window {
     pub fn begin(&mut self, all: Value) {
         self.ready = true;
         self.live = Value::Null;
-        self.run(&serde_json::json!({ "all": all }));
+        self.run(&serde_json::json!({ "all": all, "small": self.small }));
+        if let Some(first) = self.first.take() {
+            self.run(&first);
+        }
         // To try the page: what a user would do, as a script.
         #[cfg(debug_assertions)]
         if let Some(script) = std::env::var_os("BOLO_SCRIPT")
@@ -204,6 +323,40 @@ impl Window {
     }
 }
 
+/// The place of the panel: under the icon, and inside its screen.
+fn under(icon: Option<NSRect>, mtm: MainThreadMarker) -> Option<NSRect> {
+    let holds = |screen: &NSScreen, icon: NSRect| {
+        let (all, x) = (screen.frame(), icon.origin.x);
+        let top = all.origin.y + all.size.height;
+        x >= all.origin.x
+            && x < all.origin.x + all.size.width
+            // A new icon comes from a little above the screen.
+            && (top - icon.origin.y).abs() < 80.0
+    };
+    let found = icon.and_then(|icon| {
+        let screens = NSScreen::screens(mtm);
+        let screen = screens.iter().find(|screen| holds(screen, icon))?;
+        Some((screen, Some(icon)))
+    });
+    let (screen, icon) = found.or_else(|| Some((NSScreen::mainScreen(mtm)?, None)))?;
+    Some(place(screen.visibleFrame(), icon))
+}
+
+fn place(room: NSRect, icon: Option<NSRect>) -> NSRect {
+    let right = room.origin.x + room.size.width - PANEL.width - EDGE;
+    let x = icon.map_or(right, |icon| {
+        (icon.origin.x + (icon.size.width - PANEL.width) / 2.0)
+            .min(right)
+            .max(room.origin.x + EDGE)
+    });
+    let high = PANEL.height.min(room.size.height - 2.0 * EDGE);
+    let y = room.origin.y + room.size.height - high - EDGE / 2.0;
+    NSRect::new(
+        NSPoint::new(x.round(), y.round()),
+        NSSize::new(PANEL.width, high),
+    )
+}
+
 /// Follow the mouse until its button is let go.
 pub fn drag(window: &NSWindow) {
     let event = NSApplication::sharedApplication(window.mtm()).currentEvent();
@@ -211,5 +364,24 @@ pub fn drag(window: &NSWindow) {
         && let Some(event) = event
     {
         window.performWindowDragWithEvent(&event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_is_under_its_icon_and_on_the_screen() {
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let room = rect(0.0, 0.0, 1440.0, 870.0);
+        let at = |x| place(room, Some(rect(x, 872.0, 30.0, 24.0)));
+        assert_eq!(at(700.0).origin, NSPoint::new(515.0, 286.0));
+        // Near an edge it stays inside.
+        assert_eq!(at(1400.0).origin.x, 1032.0);
+        assert_eq!(at(20.0).origin.x, 8.0);
+        assert_eq!(place(room, None).origin.x, 1032.0);
+        // A low screen makes it lower.
+        assert_eq!(place(rect(0.0, 0.0, 800.0, 400.0), None).size.height, 384.0);
     }
 }

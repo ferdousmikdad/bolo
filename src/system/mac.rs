@@ -40,6 +40,8 @@ const CONTROL: &str = "Allow Bolo in System Settings, Accessibility.";
 const PASSWORD: &str = "A password is being typed, so I do not listen.";
 const MOVED: &str = "You changed the window. The words are in Bolo's window.";
 const FRAME: f64 = 0.03;
+/// So long after the start the panel stays while something is to be allowed.
+const ASKS: Duration = Duration::from_secs(120);
 
 /// The shortcuts to choose from. The user can have any other.
 pub const SHORTCUTS: [&str; 4] = ["control+option", "right-option", "right-command", "fn"];
@@ -175,14 +177,56 @@ impl Mac {
         }
     }
 
-    fn open(&mut self, mtm: MainThreadMarker) {
-        let window = self.window.get_or_insert_with(|| {
+    fn window(&mut self, mtm: MainThreadMarker) -> &mut window::Window {
+        self.window.get_or_insert_with(|| {
             let window = window::Window::new(mtm);
             window.look(&self.app.settings.look);
             window
-        });
-        window.open();
+        })
+    }
+
+    /// The large window if it is there, else the panel under the icon.
+    fn open(&mut self, mtm: MainThreadMarker) {
+        let icon = self.menu.place();
+        let window = self.window(mtm);
+        if window.visible() && !window.small() {
+            window.open_large();
+        } else {
+            window.open_small(icon);
+        }
         self.refresh();
+    }
+
+    fn open_large(&mut self, mtm: MainThreadMarker) {
+        self.window(mtm).open_large();
+        self.refresh();
+    }
+
+    /// A click on the icon.
+    fn icon_clicked(&mut self, mtm: MainThreadMarker) {
+        match &self.window {
+            Some(window) if window.small() && window.visible() => self.put_away(),
+            Some(window) if window.just_away() => {}
+            _ => self.open(mtm),
+        }
+    }
+
+    /// Close the panel. If the user spoke into it, what was said is still
+    /// written.
+    fn put_away(&mut self) {
+        if let Some(window) = &mut self.window {
+            window.hide();
+        }
+        self.done_with_window();
+    }
+
+    fn done_with_window(&mut self) {
+        if self.app.by_hand() {
+            self.app.ask(Ask::End, self.now());
+        }
+        self.app.record(false);
+        self.take_keys();
+        self.wake();
     }
 
     /// Show the choices as they are now.
@@ -274,16 +318,20 @@ fn around() -> Around {
     }
 }
 
-/// The window was closed. If the user spoke into it, what was said is still
-/// written.
+/// The user closed the large window.
 fn closed() {
+    with(Mac::put_away);
+}
+
+/// Another window is in front now: the panel goes away, as a menu does. It
+/// stays while it hears, and while macOS asks the user to allow something.
+fn left() {
     with(|mac| {
-        if mac.app.by_hand() {
-            mac.app.ask(Ask::End, mac.now());
+        let small = mac.window.as_ref().is_some_and(|one| one.small());
+        let asks = mac.now() < ASKS && menu::asks();
+        if small && mac.visible() && !mac.app.by_hand() && !asks {
+            mac.put_away();
         }
-        mac.app.record(false);
-        mac.take_keys();
-        mac.wake();
     });
 }
 
@@ -333,6 +381,22 @@ fn asked(text: &str) {
             if let Some(window) = window.flatten() {
                 window::drag(&window);
             }
+        }
+        Some(System::Resize) => {
+            if let Some(mtm) = MainThreadMarker::new() {
+                with(|mac| {
+                    let large = mac.window.as_ref().is_some_and(|one| !one.small());
+                    if large {
+                        let icon = mac.menu.place();
+                        mac.window(mtm).open_small(icon);
+                    } else {
+                        mac.open_large(mtm);
+                    }
+                });
+            }
+        }
+        Some(System::Close) => {
+            with(Mac::put_away);
         }
         Some(System::Quit) => {
             if let Some(mtm) = MainThreadMarker::new() {
@@ -449,7 +513,7 @@ pub fn run() {
     let mtm = MainThreadMarker::new().expect("main runs on the first thread");
     end_others();
     let application = NSApplication::sharedApplication(mtm);
-    // No icon in the Dock until its window is opened.
+    // It lives in the menu bar and has no icon in the Dock.
     application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let start = launch::Start::new(mtm);
     application.setDelegate(Some(ProtocolObject::from_ref(&*start)));
@@ -492,7 +556,15 @@ fn launched(mtm: MainThreadMarker) {
         write::ask();
     }
     if !quiet {
-        mac.open(mtm);
+        // A moment later, when its icon has its place.
+        let timer: std::rc::Rc<RefCell<Option<Retained<NSTimer>>>> = std::rc::Rc::default();
+        let own = timer.clone();
+        *timer.borrow_mut() = Some(every(0.3, move || {
+            if let Some(timer) = own.borrow_mut().take() {
+                timer.invalidate();
+            }
+            with(|mac| mac.open(mtm));
+        }));
     } else if seen {
         hello(&mut mac);
     } else {

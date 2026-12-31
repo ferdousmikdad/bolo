@@ -226,21 +226,19 @@ fn around() -> Around {
 
 /// Bolo's own window, made when there is none yet. Not while anything is
 /// held: Windows calls us again in here.
-fn open() {
-    let Some((there, look)) = with(|win| {
+fn window() -> Option<HWND> {
+    let (there, owner, look) = with(|win| {
         let there = win.page.as_ref().map(window::Window::itself);
-        (there, win.app.settings.look.clone())
-    }) else {
-        return;
-    };
-    let window = there.or_else(|| {
+        (there, win.window, win.app.settings.look.clone())
+    })?;
+    there.or_else(|| {
         thread_local! {
             static MAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
         if MAKING.replace(true) {
             return None;
         }
-        let page = window::Window::new(&look, data("LOCALAPPDATA").join("web"));
+        let page = window::Window::new(owner, &look, data("LOCALAPPDATA").join("web"));
         MAKING.set(false);
         let page = page?;
         let window = page.itself();
@@ -248,24 +246,75 @@ fn open() {
         // The page may have asked before it was kept.
         asked(r#"{"do":"ready"}"#);
         Some(window)
+    })
+}
+
+/// The large window if it is there, else the panel beside the icon.
+fn open() {
+    let visible = with(|win| win.page.as_ref().is_some_and(window::Window::visible));
+    open_as(window::small() || visible != Some(true));
+}
+
+fn open_as(panel: bool) {
+    let Some(window) = window() else {
+        return;
+    };
+    let places = with(|win| {
+        let place = win.page.as_mut().and_then(|page| {
+            page.keep_place();
+            page.place()
+        });
+        (win.icon.place(), place)
     });
-    if let Some(window) = window {
-        window::show(window);
-        with(Win::refresh);
+    let (icon, place) = places.unwrap_or_default();
+    window::show(window, panel, icon, place);
+    with(Win::refresh);
+}
+
+/// A click on the icon.
+fn icon_clicked() {
+    let page = with(|win| {
+        win.page
+            .as_ref()
+            .map(|page| (page.visible(), page.just_away()))
+    });
+    match page.flatten() {
+        Some((true, _)) if window::small() => closed(),
+        Some((false, true)) => {}
+        _ => open(),
     }
 }
 
-/// The window was closed. If the user spoke into it, what was said is still
-/// written.
+/// The user closed the window or the panel. If they spoke into it, what was
+/// said is still written.
 fn closed() {
-    with(|win| {
+    let window = with(|win| {
         if win.app.by_hand() {
             win.app.ask(Ask::End, win.now());
         }
         win.app.record(false);
         win.take_keys();
         win.wake();
+        win.page.as_mut().map(|page| {
+            page.put_away();
+            page.itself()
+        })
     });
+    if let Some(window) = window.flatten() {
+        window::hide(window);
+    }
+}
+
+/// Another window is in front now: the panel goes away, as a menu does. It
+/// stays while it hears.
+fn left() {
+    let goes = with(|win| {
+        let visible = win.page.as_ref().is_some_and(window::Window::visible);
+        visible && !win.app.by_hand()
+    });
+    if window::small() && goes == Some(true) {
+        closed();
+    }
 }
 
 /// The user did something on the page.
@@ -307,6 +356,8 @@ fn asked(text: &str) {
         // Windows moves the window by its own title.
         None | Some(System::Drag | System::Allow) => {}
         Some(System::Copy { text }) => menu::copy(window, &text),
+        Some(System::Resize) => open_as(!window::small()),
+        Some(System::Close) => closed(),
         Some(System::Start) => {
             menu::start_with_computer(!menu::starts_with_computer());
             with(Win::refresh);
@@ -337,7 +388,7 @@ unsafe extern "system" fn message(window: HWND, kind: u32, w: WPARAM, l: LPARAM)
         WM_TIMER if w == FRAME => {
             with(Win::frame);
         }
-        ICON if l as u32 == WM_LBUTTONUP => open(),
+        ICON if l as u32 == WM_LBUTTONUP => icon_clicked(),
         ICON if matches!(l as u32, WM_RBUTTONUP | WM_CONTEXTMENU) => menu::open(window),
         OPEN => open(),
         WM_CLOSE => {

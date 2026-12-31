@@ -10,13 +10,14 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSStatusBar, NSStatusItem,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard,
+    NSPasteboardTypeString, NSStatusBar, NSStatusItem,
 };
-use objc2_foundation::{NSBundle, NSSize, NSString, ns_string};
+use objc2_foundation::{NSBundle, NSRect, NSSize, NSString, ns_string};
 
-use super::{Mac, SHORTCUTS, home, with, write};
-use crate::{mic, settings::Settings, shortcut::Shortcut};
+use super::{Mac, home, with, write};
+use crate::settings::Settings;
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
@@ -44,21 +45,6 @@ define_class!(
             choose(|settings| settings.on = !settings.on);
         }
 
-        #[unsafe(method(shortcut:))]
-        fn shortcut(&self, item: &NSMenuItem) {
-            choose(|settings| settings.shortcut = word(item));
-        }
-
-        #[unsafe(method(free:))]
-        fn free(&self, _: &AnyObject) {
-            choose(|settings| settings.hands_free = !settings.hands_free);
-        }
-
-        #[unsafe(method(microphone:))]
-        fn microphone(&self, item: &NSMenuItem) {
-            choose(|settings| settings.microphone = word(item));
-        }
-
         #[unsafe(method(copyLast:))]
         fn copy_last(&self, _: &AnyObject) {
             if let Some(words) = with(|mac| mac.app.last().to_owned()) {
@@ -66,10 +52,35 @@ define_class!(
             }
         }
 
-        #[unsafe(method(start:))]
-        fn start(&self, _: &AnyObject) {
-            start_with_computer(!starts_with_computer());
-            with(|mac| mac.refresh());
+        /// The icon was clicked.
+        #[unsafe(method(icon:))]
+        fn icon(&self, _: &AnyObject) {
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            let other = event.is_some_and(|event| {
+                event.r#type() == NSEventType::RightMouseDown
+                    || event.modifierFlags().contains(NSEventModifierFlags::Control)
+            });
+            if other {
+                // Outside, as macOS asks what is in the menu.
+                if let Some(show) = with(|mac| mac.menu.opener()) {
+                    show();
+                }
+            } else {
+                with(|mac| mac.icon_clicked(self.mtm()));
+            }
+        }
+
+        #[unsafe(method(large:))]
+        fn large(&self, _: &AnyObject) {
+            with(|mac| mac.open_large(self.mtm()));
+        }
+
+        #[unsafe(method(settings:))]
+        fn settings(&self, _: &AnyObject) {
+            with(|mac| {
+                mac.open(self.mtm());
+                mac.window(self.mtm()).go_to("choices");
+            });
         }
 
         #[unsafe(method(open:))]
@@ -146,6 +157,8 @@ fn word(item: &NSMenuItem) -> String {
 
 pub struct Menu {
     item: Retained<NSStatusItem>,
+    /// For the right button of the mouse.
+    menu: Retained<NSMenu>,
     /// The menu asks it, and macOS does not keep it.
     target: Retained<Target>,
     pictures: [Option<Retained<NSImage>>; 2],
@@ -162,7 +175,14 @@ impl Menu {
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-        item.setMenu(Some(&menu));
+        if let Some(button) = item.button(mtm) {
+            // SAFETY: the target has this action, and lives as long.
+            unsafe {
+                button.setTarget(Some(&target));
+                button.setAction(Some(sel!(icon:)));
+            }
+            button.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
+        }
         let application = NSApplication::sharedApplication(mtm);
         application.setMainMenu(Some(&at_the_top(mtm)));
         let pictures = ["menu", "menu-on"].map(|name| {
@@ -174,12 +194,34 @@ impl Menu {
         });
         let this = Self {
             item,
+            menu,
             target,
             pictures,
             hears: false,
         };
         this.draw(mtm);
         this
+    }
+
+    /// Where the icon is on the screen.
+    pub fn place(&self) -> Option<NSRect> {
+        let window = self.item.button(self.target.mtm())?.window()?;
+        Some(window.frame())
+    }
+
+    /// Opens the menu under the icon. It ends when the menu is closed.
+    fn opener(&self) -> impl FnOnce() + use<> {
+        let (item, menu) = (self.item.clone(), self.menu.clone());
+        let mtm = self.target.mtm();
+        move || {
+            item.setMenu(Some(&menu));
+            if let Some(button) = item.button(mtm) {
+                // SAFETY: a plain call.
+                unsafe { button.performClick(None) };
+            }
+            // Else the left button would open it too.
+            item.setMenu(None);
+        }
     }
 
     fn draw(&self, mtm: MainThreadMarker) {
@@ -232,13 +274,7 @@ fn at_the_top(mtm: MainThreadMarker) -> Retained<NSMenu> {
                 ("Select All", sel!(selectAll:), "a"),
             ],
         ),
-        (
-            "Window",
-            &[
-                ("Minimize", sel!(performMiniaturize:), "m"),
-                ("Close", sel!(performClose:), "w"),
-            ],
-        ),
+        ("Window", &[("Close", sel!(performClose:), "w")]),
     ];
     for (title, items) in groups {
         let group = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
@@ -281,13 +317,14 @@ fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
         item
     };
     let line = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(mtm));
-    let settings = &mac.app.settings;
     menu.removeAllItems();
-    let keys = mac.app.shortcut();
     add(menu, &mac.app.how(), None, "", false);
     line(menu);
-    add(menu, "Open Bolo…", Some(sel!(open:)), "", false);
-    let mut missing = false;
+    add(menu, "Open Bolo", Some(sel!(open:)), "", false);
+    add(menu, "Open the large window", Some(sel!(large:)), "", false);
+    let copy = (!mac.app.last().is_empty()).then_some(sel!(copyLast:));
+    add(menu, "Copy last words", copy, "", false);
+    line(menu);
     for (title, page, lacks) in [
         (
             "Allow writing (Accessibility)…",
@@ -301,64 +338,12 @@ fn fill(mac: &mut Mac, menu: &NSMenu, target: &Target) {
         ),
     ] {
         if lacks {
-            missing = true;
             add(menu, title, Some(sel!(allow:)), page, false);
         }
     }
-    if missing {
-        line(menu);
-    }
-    add(menu, "On", Some(sel!(turn:)), "", settings.on);
-    let more = add(menu, "Shortcut", Some(sel!(shortcut:)), "", false);
-    let list = NSMenu::new(mtm);
-    list.setAutoenablesItems(false);
-    let known = SHORTCUTS.map(Shortcut::chosen);
-    let own = (!known.contains(&keys)).then_some(keys);
-    for one in known.into_iter().chain(own) {
-        let action = Some(sel!(shortcut:));
-        add(&list, &one.title(), action, &one.name(), one == keys);
-    }
-    more.setSubmenu(Some(&list));
-    let free = settings.hands_free;
-    add(
-        menu,
-        "Press once to start and stop",
-        Some(sel!(free:)),
-        "",
-        free,
-    );
-    let more = add(menu, "Microphone", Some(sel!(microphone:)), "", false);
-    let list = NSMenu::new(mtm);
-    list.setAutoenablesItems(false);
-    let all = mic::all();
-    let known = all.iter().any(|(_, id)| *id == settings.microphone);
-    add(
-        &list,
-        "The computer's choice",
-        Some(sel!(microphone:)),
-        "",
-        !known,
-    );
-    for (name, id) in &all {
-        add(
-            &list,
-            name,
-            Some(sel!(microphone:)),
-            id,
-            *id == settings.microphone,
-        );
-    }
-    more.setSubmenu(Some(&list));
-    let copy = (!mac.app.last().is_empty()).then_some(sel!(copyLast:));
-    add(menu, "Copy last words", copy, "", false);
-    let starts = starts_with_computer();
-    add(
-        menu,
-        "Start with the computer",
-        Some(sel!(start:)),
-        "",
-        starts,
-    );
+    let on = mac.app.settings.on;
+    add(menu, "Speak in other apps", Some(sel!(turn:)), "", on);
+    add(menu, "Settings…", Some(sel!(settings:)), "", false);
     line(menu);
     add(menu, "Quit Bolo", Some(sel!(quit:)), "", false);
 }
@@ -408,6 +393,11 @@ pub fn start_with_computer(on: bool) {
 "#
         ),
     );
+}
+
+/// macOS asks the user now, or something is still to be allowed.
+pub fn asks() -> bool {
+    microphone() == 0 || missing().is_some()
 }
 
 /// 0 not asked yet, 1 or 2 refused, 3 allowed.

@@ -6,7 +6,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HWND, POINT},
+    Foundation::{GlobalFree, HWND, POINT, RECT},
     System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
         LibraryLoader::GetModuleHandleW,
@@ -19,28 +19,25 @@ use windows_sys::Win32::{
     UI::{
         Shell::{
             NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-            Shell_NotifyIconW,
+            NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow, GetCursorPos, HICON, HMENU,
-            LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
+            LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
             SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
             TrackPopupMenu, WM_NULL,
         },
     },
 };
 
-use super::{ICON, SHORTCUTS, folder, registered, wide, with};
-use crate::{mic, shortcut::Shortcut};
+use super::{ICON, folder, registered, wide, with};
 
 const TURN: usize = 1;
 const COPY: usize = 2;
-const START: usize = 3;
+const SETTINGS: usize = 3;
 const QUIT: usize = 4;
 const OPEN: usize = 5;
-const FREE: usize = 6;
-const SHORTCUT: usize = 100;
-const MICROPHONE: usize = 200;
+const LARGE: usize = 6;
 
 pub struct Icon {
     window: HWND,
@@ -77,6 +74,20 @@ impl Icon {
         }
         // SAFETY: the data lives through the call.
         unsafe { Shell_NotifyIconW(what, &data) };
+    }
+
+    /// Where it is on the screen.
+    pub fn place(&self) -> Option<RECT> {
+        // SAFETY: zero is right for what is not set; both live through the
+        // call.
+        unsafe {
+            let mut icon: NOTIFYICONIDENTIFIER = std::mem::zeroed();
+            icon.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
+            icon.hWnd = self.window;
+            icon.uID = 1;
+            let mut place = std::mem::zeroed();
+            (Shell_NotifyIconGetRect(&icon, &mut place) == 0).then_some(place)
+        }
     }
 
     pub fn add(&self) {
@@ -116,54 +127,24 @@ fn add(menu: HMENU, id: usize, title: &str, on: bool, can: bool) {
 }
 
 pub fn open(window: HWND) {
-    let microphones = mic::all();
-    let Some((settings, last, keys, how)) = with(|win| {
+    let Some((on, last, how)) = with(|win| {
         let app = &win.app;
-        let last = app.last().to_owned();
-        (app.settings.clone(), last, app.shortcut(), app.how())
+        (app.settings.on, app.last().to_owned(), app.how())
     }) else {
         return;
     };
-    let mut shortcuts = SHORTCUTS.map(Shortcut::chosen).to_vec();
-    if !shortcuts.contains(&keys) {
-        shortcuts.push(keys);
-    }
-    // SAFETY: the menus are ours; the last call takes them all away.
+    // SAFETY: the menu is ours; the last call takes it away.
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         let line = || AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add(menu, 0, &how, false, false);
         line();
         add(menu, OPEN, "Open Bolo", false, true);
-        add(menu, TURN, "On", settings.on, true);
-        let list = CreatePopupMenu();
-        for (i, one) in shortcuts.iter().enumerate() {
-            add(list, SHORTCUT + i, &one.title(), *one == keys, true);
-        }
-        AppendMenuW(menu, MF_POPUP, list as usize, wide("Shortcut").as_ptr());
-        let free = settings.hands_free;
-        add(menu, FREE, "Press once to start and stop", free, true);
-        let list = CreatePopupMenu();
-        let known = microphones.iter().any(|(_, id)| *id == settings.microphone);
-        add(list, MICROPHONE, "The computer's choice", !known, true);
-        for (i, (name, id)) in microphones.iter().enumerate() {
-            add(
-                list,
-                MICROPHONE + 1 + i,
-                name,
-                *id == settings.microphone,
-                true,
-            );
-        }
-        AppendMenuW(menu, MF_POPUP, list as usize, wide("Microphone").as_ptr());
+        add(menu, LARGE, "Open the large window", false, true);
         add(menu, COPY, "Copy last words", false, !last.is_empty());
-        add(
-            menu,
-            START,
-            "Start with the computer",
-            starts_with_computer(),
-            true,
-        );
+        line();
+        add(menu, TURN, "Speak in other apps", on, true);
+        add(menu, SETTINGS, "Settings…", false, true);
         line();
         add(menu, QUIT, "Quit Bolo", false, true);
         let mut at: POINT = std::mem::zeroed();
@@ -191,43 +172,21 @@ pub fn open(window: HWND) {
                 win.refresh();
             });
         }
-        FREE => {
-            with(|win| {
-                win.app.settings.hands_free = !win.app.settings.hands_free;
-                win.app.save();
-                win.refresh();
-            });
-        }
         OPEN => super::open(),
+        LARGE => super::open_as(false),
         COPY => copy(window, &last),
-        START => {
-            start_with_computer(!starts_with_computer());
-            with(super::Win::refresh);
+        SETTINGS => {
+            super::open();
+            with(|win| {
+                if let Some(page) = &mut win.page {
+                    page.go_to("choices");
+                }
+            });
         }
         // SAFETY: our own window.
         QUIT => unsafe {
             DestroyWindow(window);
         },
-        MICROPHONE.. => {
-            let id = (chosen - MICROPHONE)
-                .checked_sub(1)
-                .and_then(|i| microphones.get(i))
-                .map(|(_, id)| id.clone());
-            with(|win| {
-                win.app.settings.microphone = id.unwrap_or_default();
-                win.app.save();
-                win.refresh();
-            });
-        }
-        SHORTCUT.. => {
-            if let Some(keys) = shortcuts.get(chosen - SHORTCUT) {
-                with(|win| {
-                    win.app.settings.shortcut = keys.name();
-                    win.app.save();
-                    win.refresh();
-                });
-            }
-        }
         _ => {}
     }
 }

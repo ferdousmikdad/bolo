@@ -30,7 +30,7 @@ impl Default for Settings {
         Self {
             on: true,
             shortcut: String::new(),
-            hands_free: false,
+            hands_free: true,
             microphone: String::new(),
             language: "en".into(),
             auto: false,
@@ -53,7 +53,9 @@ impl Settings {
                 "on" => all.on = value != "no",
                 "shortcut" => all.shortcut = value.into(),
                 "microphone" => all.microphone = value.into(),
-                "hands_free" => all.hands_free = value == "yes",
+                // Under `hands_free` 0.5.0 wrote "no" for everyone, chosen or
+                // not: that is not read any more.
+                "press_once" => all.hands_free = value == "yes",
                 // As it was written before.
                 "language" if value == AUTO => all.auto = true,
                 "language" if find(value).is_some() => all.language = value.into(),
@@ -77,7 +79,7 @@ impl Settings {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let line = |text: &str| text.replace(['\n', '\r'], " ");
         format!(
-            "on={}\nshortcut={}\nhands_free={}\nmicrophone={}\nlanguage={}\nauto={}\nlanguages={}\nlook={}\nknown={}\n",
+            "on={}\nshortcut={}\npress_once={}\nmicrophone={}\nlanguage={}\nauto={}\nlanguages={}\nlook={}\nknown={}\n",
             yes(self.on),
             line(&self.shortcut),
             yes(self.hands_free),
@@ -142,7 +144,7 @@ mod tests {
         let some = Settings {
             on: false,
             shortcut: "fn".into(),
-            hands_free: true,
+            hands_free: false,
             microphone: "a=b".into(),
             language: "no-Bokmål".into(),
             auto: true,
@@ -156,6 +158,7 @@ mod tests {
         assert_eq!(Settings::from_text("languages=xx").languages, ["en"]);
         let old = Settings::from_text("language=auto");
         assert!(old.auto && old.language == "en");
+        assert!(Settings::from_text("hands_free=no").hands_free);
     }
 
     #[test]

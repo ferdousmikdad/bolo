@@ -24,7 +24,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_ICON "${ROOT}\assets\bolo.ico"
 !define MUI_UNICON "${ROOT}\assets\bolo.ico"
 !define MUI_WELCOMEPAGE_TITLE "Install Bolo"
-!define MUI_WELCOMEPAGE_TEXT "Speak in Bolo's window, or click any text field, hold Ctrl + Win and speak. It is written while you speak.$\r$\n$\r$\nBolo gets English from the internet when it first starts (33 MB), and other languages when you choose them. What you say stays on this computer. Bolo starts with Windows; you can switch that off in its settings."
+!define MUI_WELCOMEPAGE_TEXT "Click any text field, press Ctrl + Win, speak, and press it again. It is written while you speak. Bolo has no window of its own in the taskbar: click its icon near the clock to see what you said.$\r$\n$\r$\nBolo gets English from the internet when it first starts (33 MB), and other languages when you choose them. What you say stays on this computer. Bolo starts with Windows; you can switch that off in its settings."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\bolo.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start Bolo"
 !insertmacro MUI_PAGE_WELCOME

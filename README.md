@@ -9,15 +9,16 @@
   Free and open source, for Mac and Windows. 78 languages and scripts.
 </p>
 
-Bolo is a small dictation app. Speak in its window and keep what you said, or use a shortcut in any other app and your words are typed there. Speech is recognised on your own computer: there is no account and no cloud service.
+Bolo is a small dictation app that lives in the menu bar on a Mac and near the clock on Windows. Press a shortcut in any app and your words are typed there, or click Bolo's icon to speak in its panel and find what you said before. Speech is recognised on your own computer: there is no account and no cloud service.
 
 ## Features
 
 - **Small.** The app holds no speech model. It downloads English when it first starts (33 MB), and other languages when you choose them (30 to 40 MB each).
+- **Out of the way.** No icon in the Dock or taskbar. Click Bolo's icon for a small panel, click elsewhere and it is gone. One button makes it a large window.
 - **Everything you said**, in one place: copy, edit or delete it at any time.
 - **Saved for later:** keep a transcript or write a note. Notes can always be edited and save themselves.
 - **Several languages at once.** Turn on *Detect the language* and tick the ones you speak, for example English and Bengali. Bolo moves between them when you pause. If you speak one you did not tick, it offers to add it.
-- **Your own shortcut:** hold it while you speak, or press it once to start and again to stop.
+- **Your own shortcut:** press it once to start and again to stop, or hold it while you speak.
 - **Types in other apps** while you speak, with punctuation. The newest few words wait until they are certain.
 - **Offline** once a language is downloaded.
 - **Stays out of password fields.** Bolo does not listen while a password is being typed.
@@ -25,9 +26,11 @@ Bolo is a small dictation app. Speak in its window and keep what you said, or us
 
 ## How to use it
 
-**In Bolo:** press the microphone, speak, and press it again when you are done. Escape throws it away. Choose the language in the same box.
+**In any other app:** click into a text field, press the shortcut, speak, and press it again. If you would rather hold it while you speak, turn off *Press once to start and stop* in the settings.
 
-**In any other app:** click into a text field, hold the shortcut, speak, and let go. With *Press once to start and stop* turned on in the settings, press it once, speak with your hands free, and press it again.
+**In Bolo:** click its icon, press the microphone, speak, and press it again when you are done. Escape throws it away. Choose the language in the same box. *History* has all you said, and *Saved* your notes; the button with the two arrows opens a large window with both. A right click on the icon opens a menu with the settings and Quit.
+
+If you do not see the icon on Windows, click the small arrow **^** near the clock and drag Bolo out.
 
 | | Default shortcut | Other choices |
 |---|---|---|
@@ -36,7 +39,7 @@ Bolo is a small dictation app. Speak in its window and keep what you said, or us
 
 Your own shortcut can be Control, Option, Shift or Command (on Windows Ctrl, Alt, Shift or Win) alone or together, any of these with a letter, number or Space, or an F key.
 
-Press any other key while you hold the shortcut to stop the typing; with the press-once setting, press Escape. The settings also hold the microphone, light or dark, and whether Bolo starts with the computer. Closing the window leaves Bolo running, so the shortcut keeps working.
+Press Escape to stop the typing at once; if you hold the shortcut, any other key does it. The settings also hold the microphone, light or dark, and whether Bolo starts with the computer. Closing the panel or the window leaves Bolo running, so the shortcut keeps working.
 
 On a Mac, Bolo needs *Microphone* to hear you and, only for typing in other apps, *Accessibility*. Both are in **System Settings > Privacy & Security**.
 

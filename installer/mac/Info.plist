@@ -12,8 +12,9 @@
   <key>CFBundleVersion</key><string>@VERSION@</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Bolo hears you only while you hold its key or press its microphone, and writes down what you say. Your voice never leaves this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Bolo hears you only after you press its key or its microphone, until you press again, and writes down what you say. Your voice never leaves this Mac.</string>
   <key>NSHumanReadableCopyright</key><string>MIT License</string>
 </dict>
 </plist>
