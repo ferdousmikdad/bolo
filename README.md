@@ -39,13 +39,13 @@ If you do not see the icon on Windows, click the small arrow **^** near the cloc
 
 Your own shortcut can be Control, Option, Shift or Command (on Windows Ctrl, Alt, Shift or Win) alone or together, any of these with a letter, number or Space, or an F key.
 
-Press Escape to stop the typing at once; if you hold the shortcut, any other key does it. The settings also hold the microphone, light or dark, and whether Bolo starts with the computer. Closing the panel or the window leaves Bolo running, so the shortcut keeps working.
+Press Escape to stop the typing at once; if you hold the shortcut, any other key does it. The settings also hold the microphone, light or dark, whether Bolo starts with the computer, and whether it tells you about new versions. Closing the panel or the window leaves Bolo running, so the shortcut keeps working.
 
 On a Mac, Bolo needs *Microphone* to hear you and, only for typing in other apps, *Accessibility*. Both are in **System Settings > Privacy & Security**.
 
 ## What is kept, and where
 
-What you say and your notes are saved in a file on your computer, so you can find them again. They are never sent anywhere. The sound is never saved. The microphone is open only while you hold the shortcut, or from the press that starts it to the one that stops it, and at most 10 minutes at a time. Bolo uses the internet only to download languages from Hugging Face, and checks each file.
+What you say and your notes are saved in a file on your computer, so you can find them again. They are never sent anywhere. The sound is never saved. The microphone is open only while you hold the shortcut, or from the press that starts it to the one that stops it, and at most 10 minutes at a time. Bolo uses the internet only to download languages from Hugging Face, checking each file, and to ask its own website once a day for the number of the newest version. Nothing about you is sent with that, and the settings can turn it off.
 
 | | Words and notes | Languages |
 |---|---|---|

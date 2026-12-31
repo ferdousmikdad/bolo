@@ -1,6 +1,6 @@
 //! Bolo: speak, and it is written, in its window or where the cursor is.
 //! Everything happens on this computer; only the languages come from the
-//! internet, once each.
+//! internet, once each, and once a day the number of the newest Bolo.
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
@@ -9,6 +9,7 @@ mod engine;
 mod languages;
 mod mic;
 mod mixed;
+mod newer;
 mod page;
 mod settings;
 mod shelf;

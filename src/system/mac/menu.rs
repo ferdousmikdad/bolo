@@ -136,6 +136,11 @@ pub fn missing() -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Opens a page in the user's browser.
+pub fn browse(page: &str) {
+    let _ = Command::new("/usr/bin/open").arg(page).status();
+}
+
 fn allow(page: &str) {
     if page == "Privacy_Accessibility" {
         write::ask();

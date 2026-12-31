@@ -128,7 +128,7 @@ impl Shelf {
             let _ = fs::remove_file(&part);
         }
         if here() < file.size {
-            let mut child = curl(file, &part).map_err(|_| NET)?;
+            let mut child = load(file, &part).map_err(|_| NET)?;
             let done = loop {
                 match child.try_wait() {
                     Ok(Some(done)) => break done.success(),
@@ -160,11 +160,12 @@ impl Shelf {
     }
 }
 
-fn curl(file: &File, to: &Path) -> io::Result<Child> {
+/// The system's own.
+pub fn curl() -> Command {
     #[cfg(not(windows))]
-    let mut curl = Command::new("/usr/bin/curl");
+    let curl = Command::new("/usr/bin/curl");
     #[cfg(windows)]
-    let mut curl = {
+    let curl = {
         use std::os::windows::process::CommandExt;
         const NO_WINDOW: u32 = 0x0800_0000;
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
@@ -172,23 +173,28 @@ fn curl(file: &File, to: &Path) -> io::Result<Child> {
         curl.creation_flags(NO_WINDOW);
         curl
     };
+    curl
+}
+
+fn load(file: &File, to: &Path) -> io::Result<Child> {
     // Give up when nothing comes for half a minute.
-    curl.args([
-        "-q",
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--connect-timeout",
-        "20",
-    ])
-    .args(["--speed-limit", "500", "--speed-time", "30", "--retry", "3"])
-    .args(["-C", "-", "-o"])
-    .arg(to)
-    .arg(format!("{FROM}/{}.gz", file.name))
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .spawn()
+    curl()
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            "20",
+        ])
+        .args(["--speed-limit", "500", "--speed-time", "30", "--retry", "3"])
+        .args(["-C", "-", "-o"])
+        .arg(to)
+        .arg(format!("{FROM}/{}.gz", file.name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 fn sum(path: &Path) -> io::Result<String> {

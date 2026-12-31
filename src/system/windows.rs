@@ -334,6 +334,8 @@ fn asked(text: &str) {
             | Ask::Shortcut { .. }
             | Ask::Microphone { .. }
             | Ask::Look { .. }
+            | Ask::Updates
+            | Ask::Later
     );
     let left = with(|win| {
         let left = win.app.ask(ask, win.now());
@@ -356,6 +358,7 @@ fn asked(text: &str) {
         // Windows moves the window by its own title.
         None | Some(System::Drag | System::Allow) => {}
         Some(System::Copy { text }) => menu::copy(window, &text),
+        Some(System::Update) => menu::browse(crate::newer::SITE),
         Some(System::Resize) => open_as(!window::small()),
         Some(System::Close) => closed(),
         Some(System::Start) => {

@@ -73,6 +73,10 @@ pub enum Ask {
     Look {
         name: String,
     },
+    /// Tell of a newer Bolo, or not any more.
+    Updates,
+    /// Not this newer one, now.
+    Later,
     #[serde(untagged)]
     System(System),
 }
@@ -88,6 +92,8 @@ pub enum System {
     Start,
     /// Show where it is allowed.
     Allow,
+    /// Show where the newer Bolo is.
+    Update,
     /// Move the window with the mouse.
     Drag,
     /// Make a large window of the small panel, or the other way round.
@@ -133,6 +139,10 @@ pub fn choices(app: &App, around: &Around) -> Value {
         "look": settings.look,
         "starts": around.starts,
         "missing": around.missing,
+        "version": env!("CARGO_PKG_VERSION"),
+        "updates": settings.updates,
+        "newer": app.newer.get(),
+        "later": settings.later,
     })
 }
 
@@ -200,6 +210,11 @@ mod tests {
             ask(r#"{"do":"quit"}"#),
             Ok(Ask::System(System::Quit))
         ));
+        assert!(matches!(
+            ask(r#"{"do":"update"}"#),
+            Ok(Ask::System(System::Update))
+        ));
+        assert!(matches!(ask(r#"{"do":"updates"}"#), Ok(Ask::Updates)));
         assert!(ask(r#"{"do":"other"}"#).is_err());
     }
 }

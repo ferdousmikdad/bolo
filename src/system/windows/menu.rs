@@ -19,11 +19,11 @@ use windows_sys::Win32::{
     UI::{
         Shell::{
             NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-            NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+            NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW, ShellExecuteW,
         },
         WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow, GetCursorPos, HICON, HMENU,
-            LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
+            LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNORMAL,
             SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
             TrackPopupMenu, WM_NULL,
         },
@@ -215,6 +215,21 @@ pub fn copy(window: HWND, words: &str) {
 }
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Opens a page in the user's browser.
+pub fn browse(page: &str) {
+    // SAFETY: the names live through the call.
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(page).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
 
 /// In its lasting place, not where it was built.
 pub fn installed() -> bool {

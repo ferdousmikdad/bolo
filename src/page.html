@@ -123,6 +123,7 @@ textarea::placeholder { color: var(--faint); }
 .tongue .icon { width: 26px; height: 26px; margin-right: 4px; opacity: 0; }
 .tongue .icon svg { width: 14px; height: 14px; }
 .tongue:hover .icon, .tongue .icon:focus-visible { opacity: 1; }
+.choice .main { margin-left: auto; }
 #choices { right: 18px; top: 54px; width: 340px; max-width: calc(100% - 36px); max-height: calc(100% - 70px); overflow: auto; padding: 8px 14px; }
 .choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
 .choice + .choice { border-top: 1px solid var(--line); }
@@ -493,7 +494,10 @@ function drawChoices() {
     pick("Microphone", mics, choices.microphone, name => tell({ do: "microphone", name })),
     pick("Appearance", [["computer", "Like the computer"], ["light", "Light"], ["dark", "Dark"]], choices.look, name => tell({ do: "look", name })),
     turn("Start with the computer", choices.starts, () => tell({ do: "start" })),
-    make("div", "choice", make("span"), button("pill", "", "Quit Bolo", () => tell({ do: "quit" }))));
+    turn("Tell me about new versions", choices.updates, () => tell({ do: "updates" }), "Asks Bolo's website once a day"),
+    make("div", "choice", make("div", "", `Bolo ${choices.version}`, ...(choices.newer ? [make("small", "", `${choices.newer} is here`)] : [])),
+      ...(choices.newer ? [button("pill main", "", "Get it", () => tell({ do: "update" }))] : []),
+      button("pill", "", "Quit Bolo", () => tell({ do: "quit" }))));
   const tongue = choices.auto ? "Auto · " + name(choices.ticked.join("+")) : name(choices.language);
   $("tongue").replaceChildren(icon("world"), make("span", "", tongue), icon("open"));
   $("tongue").title = tongue;
@@ -541,6 +545,8 @@ function drawStatus() {
   else if (live.failed && code) all.push(live.failed, button("pill", "", "Try again", () => tell({ do: "get", code })));
   else if (live.note) all.push(live.note);
   else if (choices.missing) all.push(choices.missing, button("pill", "", "Allow…", () => tell({ do: "allow" })));
+  else if (choices.newer && choices.newer !== choices.later) all.push(`Bolo ${choices.newer} is here.`,
+    button("pill main", "", "Get it", () => tell({ do: "update" })), button("pill", "", "Later", () => tell({ do: "later" })));
   $("status").replaceChildren(...all);
 }
 function drawLive(old) {
@@ -571,6 +577,7 @@ window.bolo = news => {
   if (news.small !== undefined) { small = news.small; open(); layout(); }
   if (news.open) { open(); open(news.open); }
   if (news.choices) { choices = news.choices; drawChoices(); drawStatus(); if (!said.length) draw("said"); if (!$("tongues").hidden) drawNames(); }
+  if (news.newer) { choices.newer = news.newer; drawChoices(); drawStatus(); }
   if (news.live) {
     const old = live; live = news.live;
     drawLive(old.words === undefined ? null : old); drawStatus();

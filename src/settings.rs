@@ -21,6 +21,12 @@ pub struct Settings {
     pub languages: Vec<String>,
     /// `computer`, `light` or `dark`.
     pub look: String,
+    /// Look for a newer Bolo.
+    pub updates: bool,
+    /// The newer one that the bubble told of: it does so once.
+    pub told: String,
+    /// The newer one that the user does not want now.
+    pub later: String,
     /// It was started before.
     pub known: bool,
 }
@@ -36,6 +42,9 @@ impl Default for Settings {
             auto: false,
             languages: vec!["en".into()],
             look: "computer".into(),
+            updates: true,
+            told: String::new(),
+            later: String::new(),
             known: false,
         }
     }
@@ -68,6 +77,9 @@ impl Settings {
                     }
                 }
                 "look" => all.look = value.into(),
+                "updates" => all.updates = value != "no",
+                "told" => all.told = value.into(),
+                "later" => all.later = value.into(),
                 "known" => all.known = value == "yes",
                 _ => {}
             }
@@ -79,7 +91,7 @@ impl Settings {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let line = |text: &str| text.replace(['\n', '\r'], " ");
         format!(
-            "on={}\nshortcut={}\npress_once={}\nmicrophone={}\nlanguage={}\nauto={}\nlanguages={}\nlook={}\nknown={}\n",
+            "on={}\nshortcut={}\npress_once={}\nmicrophone={}\nlanguage={}\nauto={}\nlanguages={}\nlook={}\nupdates={}\ntold={}\nlater={}\nknown={}\n",
             yes(self.on),
             line(&self.shortcut),
             yes(self.hands_free),
@@ -88,6 +100,9 @@ impl Settings {
             yes(self.auto),
             line(&self.languages.join(" ")),
             line(&self.look),
+            yes(self.updates),
+            line(&self.told),
+            line(&self.later),
             yes(self.known)
         )
     }
@@ -150,6 +165,9 @@ mod tests {
             auto: true,
             languages: vec!["en".into(), "bn".into()],
             look: "dark".into(),
+            updates: false,
+            told: "0.8.0".into(),
+            later: "0.7.1".into(),
             known: true,
         };
         assert_eq!(Settings::from_text(&some.text()), some);

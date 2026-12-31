@@ -17,6 +17,8 @@ if public.exists():
 shutil.copytree(here / "public", public, ignore=shutil.ignore_patterns(".DS_Store"))
 shutil.copy(voice, public / "voice.wasm")
 (public / "download").mkdir()
+# Every Bolo looks here once a day for a newer one.
+(public / "version.txt").write_text(version + "\n")
 for name in ("Bolo.dmg", "Bolo-Setup.exe"):
     shutil.copy(installers / name, public / "download" / name)
 notices = (here.parent / "THIRD-PARTY-NOTICES.md").read_text()

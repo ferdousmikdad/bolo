@@ -352,6 +352,8 @@ fn asked(text: &str) {
             | Ask::Shortcut { .. }
             | Ask::Microphone { .. }
             | Ask::Look { .. }
+            | Ask::Updates
+            | Ask::Later
     );
     let left = with(|mac| {
         let left = mac.app.ask(ask, mac.now());
@@ -376,6 +378,7 @@ fn asked(text: &str) {
             with(|mac| mac.refresh());
         }
         Some(System::Allow) => menu::allow_next(),
+        Some(System::Update) => menu::browse(crate::newer::SITE),
         Some(System::Drag) => {
             let window = with(|mac| mac.window.as_ref().map(window::Window::itself));
             if let Some(window) = window.flatten() {

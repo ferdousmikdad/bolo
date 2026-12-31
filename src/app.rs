@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     languages::{AUTO, Language, find},
+    newer::Newer,
     page::{Ask, System},
     settings::Settings,
     shelf::Shelf,
@@ -67,6 +68,7 @@ pub struct App {
     pub settings: Settings,
     pub store: Store,
     pub shelf: Shelf,
+    pub newer: Newer,
     /// Sound waits for this language to come.
     pub waits: Option<&'static Language>,
     /// The user wants it.
@@ -93,17 +95,24 @@ impl App {
     pub fn new(places: Places) -> Self {
         let shelf = Shelf::new(places.languages);
         let (jobs, now) = worker::start(shelf.clone());
-        Self::with(places.settings, places.words, shelf, jobs, now)
+        let app = Self::with(places.settings, places.words, shelf, jobs, now);
+        app.newer.look();
+        app
     }
 
     fn with(settings: PathBuf, words: PathBuf, shelf: Shelf, jobs: Sender<Job>, now: Now) -> Self {
+        let newer = Newer::default();
+        let settings_file = settings;
+        let settings = Settings::read(&settings_file);
+        newer.turn(settings.updates);
         Self {
-            settings: Settings::read(&settings),
+            settings,
             store: Store::read(words),
             shelf,
+            newer,
             waits: None,
             wanted: false,
-            settings_file: settings,
+            settings_file,
             stage: Stage::Quiet,
             by_hand: false,
             pressed: None,
@@ -327,17 +336,19 @@ impl App {
                 let heard = self.heard();
                 // A microphone that failed, or the longest time.
                 if let Some(done) = heard.done {
+                    let words = self.finish(done, &heard.steady, now);
                     self.rest();
-                    return self.finish(done, &heard.steady, now);
+                    return words;
                 }
                 return self.new_words(&heard.steady);
             }
             Stage::Ending(since) => {
                 let heard = self.heard();
                 if let Some(done) = heard.done {
+                    let words = self.finish(done, &heard.steady, now);
                     self.stage = Stage::Quiet;
                     self.by_hand = false;
-                    return self.finish(done, &heard.steady, now);
+                    return words;
                 }
                 if now.saturating_sub(since) > LATE {
                     self.stage = Stage::Quiet;
@@ -430,6 +441,7 @@ impl App {
             Done::Said(said) => {
                 let rest = self.new_words(steady).unwrap_or_default();
                 self.said(&said.words, &said.language);
+                self.tell_of_newer(now);
                 // A space, so the next words do not stick to these.
                 return Some(rest + " ");
             }
@@ -444,6 +456,24 @@ impl App {
             Done::Failed(why) => self.note(&why, now),
         }
         None
+    }
+
+    /// Once for each newer Bolo, when the user has just spoken: then they look,
+    /// and nothing is in the way.
+    fn tell_of_newer(&mut self, now: Duration) {
+        let Some(number) = self.newer.get() else {
+            return;
+        };
+        if self.settings.told != number {
+            let words = format!("Bolo {number} is here. Click Bolo's icon to get it.");
+            // In the window there is a line with a button for it.
+            if !self.by_hand {
+                self.note(&words, now);
+            }
+            self.news.push(json!({ "newer": number }));
+            self.settings.told = number;
+            self.save();
+        }
     }
 
     /// For the bubble. What the user does in the window is shown there.
@@ -579,6 +609,15 @@ impl App {
             }
             Ask::Look { name } => {
                 self.settings.look = name;
+                self.save();
+            }
+            Ask::Updates => {
+                self.settings.updates = !self.settings.updates;
+                self.newer.turn(self.settings.updates);
+                self.save();
+            }
+            Ask::Later => {
+                self.settings.later = self.newer.get().unwrap_or_default();
                 self.save();
             }
             Ask::System(what) => return Some(what),
@@ -821,6 +860,32 @@ mod tests {
         app.keys(false, ms(6500));
         app.tick(ms(12_000), fine);
         assert!(!app.busy());
+    }
+
+    #[test]
+    fn a_newer_bolo_is_told_of_once() {
+        let (mut app, _todo, now) = app();
+        app.newer.found("999.0.0");
+        let mut speak = |number: u64, at: u64| {
+            app.keys(true, ms(at));
+            app.tick(ms(at + 300), fine);
+            app.keys(false, ms(at + 400));
+            now.set(Heard {
+                number,
+                ..said("Hello.", "Hello.", true)
+            });
+            let words = app.tick(ms(at + 500), fine);
+            assert_eq!(words.as_deref(), Some("Hello. "));
+            let told = app.noted().map(str::to_owned);
+            app.tick(ms(at + 5000), fine);
+            told
+        };
+        assert!(speak(1, 0).is_some_and(|note| note.contains("999.0.0")));
+        assert_eq!(speak(2, 10_000), None);
+        app.ask(Ask::Later, ms(20_000));
+        assert_eq!(app.settings.later, "999.0.0");
+        app.ask(Ask::Updates, ms(20_000));
+        assert!(app.newer.get().is_none());
     }
 
     #[test]
