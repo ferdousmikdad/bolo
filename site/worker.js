@@ -1,10 +1,17 @@
-// Gives out the installers. Cloudflare takes files of up to 25 MB, so each
+// Sends visitors to https, and gives out the installers. Cloudflare takes files of up to 25 MB, so each
 // one lies there in parts and is put together on its way out.
 import files from "../target/site/downloads.json";
 
 export default {
   async fetch(request, env, context) {
-    const file = files[new URL(request.url).pathname];
+    const url = new URL(request.url);
+    // Without https a browser gives no microphone.
+    if (url.protocol === "http:" && url.hostname === "bolo.ferdousmikdad.com") {
+      url.protocol = "https:";
+      return Response.redirect(url, 301);
+    }
+    if (url.pathname === "/") return env.ASSETS.fetch(request);
+    const file = files[url.pathname];
     if (!file) return new Response("Not found", { status: 404 });
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
