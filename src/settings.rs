@@ -1,6 +1,8 @@
-//! A few choices in a small file. Nothing that was said is ever in it.
+//! A few choices in a small file.
 
 use std::path::{Path, PathBuf};
+
+use crate::languages::{AUTO, find};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -9,6 +11,10 @@ pub struct Settings {
     pub shortcut: String,
     /// Empty: the computer's own choice.
     pub microphone: String,
+    /// The language's code, or `auto`.
+    pub language: String,
+    /// `computer`, `light` or `dark`.
+    pub look: String,
     /// It was started before.
     pub known: bool,
 }
@@ -19,6 +25,8 @@ impl Default for Settings {
             on: true,
             shortcut: String::new(),
             microphone: String::new(),
+            language: "en".into(),
+            look: "computer".into(),
             known: false,
         }
     }
@@ -36,6 +44,10 @@ impl Settings {
                 "on" => all.on = value != "no",
                 "shortcut" => all.shortcut = value.into(),
                 "microphone" => all.microphone = value.into(),
+                "language" if value == AUTO || find(value).is_some() => {
+                    all.language = value.into();
+                }
+                "look" => all.look = value.into(),
                 "known" => all.known = value == "yes",
                 _ => {}
             }
@@ -47,10 +59,12 @@ impl Settings {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let line = |text: &str| text.replace(['\n', '\r'], " ");
         format!(
-            "on={}\nshortcut={}\nmicrophone={}\nknown={}\n",
+            "on={}\nshortcut={}\nmicrophone={}\nlanguage={}\nlook={}\nknown={}\n",
             yes(self.on),
             line(&self.shortcut),
             line(&self.microphone),
+            line(&self.language),
+            line(&self.look),
             yes(self.known)
         )
     }
@@ -73,9 +87,12 @@ mod tests {
             on: false,
             shortcut: "fn".into(),
             microphone: "a=b".into(),
+            language: "no-Bokmål".into(),
+            look: "dark".into(),
             known: true,
         };
         assert_eq!(Settings::from_text(&some.text()), some);
         assert_eq!(Settings::from_text("bad"), Settings::default());
+        assert_eq!(Settings::from_text("language=xx").language, "en");
     }
 }

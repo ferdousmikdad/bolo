@@ -3,25 +3,19 @@
 mod bubble;
 mod keys;
 mod menu;
+mod window;
 mod write;
 
 use std::{
     cell::RefCell,
-    ffi::{CStr, c_void},
-    os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     ptr::{null, null_mut},
     time::{Duration, Instant},
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HMODULE, HWND, LPARAM, LRESULT, WPARAM},
-    System::{
-        LibraryLoader::{
-            GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
-        },
-        Threading::CreateMutexW,
-    },
+    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         WindowsAndMessaging::{
@@ -35,15 +29,14 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    app::App,
-    settings::Settings,
-    worker::{self, Places},
+    app::{App, Places},
+    page::{self, Around, Ask, System},
 };
 
 pub const NO_SOUND: &str =
     "I hear nothing. Allow the microphone in Windows Settings, Privacy, Microphone.";
 const PASSWORD: &str = "A password is being typed, so I do not listen.";
-const MOVED: &str = "You changed the window. Use Copy last words in the menu.";
+const MOVED: &str = "You changed the window. The words are in Bolo's window.";
 
 pub const SHORTCUTS: [(&str, &str); 2] = [("ctrl+win", "Ctrl + Win"), ("right-ctrl", "Right Ctrl")];
 
@@ -56,37 +49,6 @@ const ICON: u32 = WM_APP + 3;
 const OPEN: u32 = WM_APP + 4;
 const FRAME: usize = 1;
 
-pub struct Library(HMODULE);
-
-impl Library {
-    pub fn load(folder: &Path) -> Result<Self, String> {
-        let mut last = null_mut();
-        // Ours first: Windows has an older onnxruntime of its own.
-        for name in ["onnxruntime.dll", "sherpa-onnx-c-api.dll"] {
-            let path: Vec<u16> = folder
-                .join(name)
-                .as_os_str()
-                .encode_wide()
-                .chain([0])
-                .collect();
-            // SAFETY: a whole path that ends in zero.
-            last =
-                unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-            if last.is_null() {
-                return Err("A part of Bolo is missing. Install it again.".into());
-            }
-        }
-        Ok(Self(last))
-    }
-
-    pub fn find(&self, name: &CStr) -> Result<*const c_void, String> {
-        // SAFETY: loaded above and never unloaded.
-        unsafe { GetProcAddress(self.0, name.as_ptr().cast()) }
-            .map(|found| found as *const c_void)
-            .ok_or_else(|| "A part of Bolo is of another version. Install it again.".into())
-    }
-}
-
 fn folder() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -94,27 +56,19 @@ fn folder() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Beside the program; while building, in `vendor`.
-pub fn places() -> Places {
-    let here = folder();
-    if here.join("model").is_dir() {
-        return Places {
-            model: here.join("model"),
-            libraries: here,
-        };
-    }
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
-    Places {
-        libraries: here.join("windows"),
-        model: here.join("model"),
-    }
+fn data(name: &str) -> PathBuf {
+    let data = std::env::var_os(name).map(PathBuf::from);
+    data.unwrap_or_default().join("Bolo")
 }
 
-fn settings_file() -> PathBuf {
-    let data = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    data.join("Bolo").join("settings.txt")
+/// The languages are large, so they do not go with the user to other
+/// computers.
+pub fn places() -> Places {
+    Places {
+        settings: data("APPDATA").join("settings.txt"),
+        words: data("APPDATA").join("words.json"),
+        languages: data("LOCALAPPDATA").join("languages"),
+    }
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -132,6 +86,8 @@ struct Win {
     front: Option<isize>,
     writer: write::Writer,
     icon: menu::Icon,
+    /// Made when it is first opened.
+    page: Option<window::Window>,
 }
 
 thread_local! {
@@ -146,10 +102,6 @@ fn with<T>(what: impl FnOnce(&mut Win) -> T) -> Option<T> {
 impl Win {
     fn now(&self) -> Duration {
         self.start.elapsed()
-    }
-
-    fn save(&self) {
-        self.app.settings.save(&settings_file());
     }
 
     fn note(&mut self, words: &str) {
@@ -171,8 +123,12 @@ impl Win {
         let heard = self.app.hears();
         let down = keys::shortcut_down(&self.app.settings.shortcut);
         self.app.keys(down, now);
+        let front = front();
+        let own = self.page.as_ref().map(|page| page.itself() as isize);
+        // Then the words are for Bolo's own window.
+        let ours = self.app.by_hand() || own == Some(front);
         let words = self.app.tick(now, || {
-            if write::secret() {
+            if !ours && write::secret() {
                 Err(PASSWORD.into())
             } else {
                 Ok(())
@@ -181,11 +137,12 @@ impl Win {
         if self.app.hears() && !heard {
             // Else what is written while they are held becomes shortcuts.
             keys::lift();
-            self.front = None;
+            self.front = Some(front);
         }
-        if let Some(words) = words {
-            let here = front();
-            let why = if *self.front.get_or_insert(here) != here {
+        if let Some(words) = words
+            && !ours
+        {
+            let why = if self.front != Some(front) {
                 Some(MOVED)
             } else if write::secret() {
                 Some(PASSWORD)
@@ -199,13 +156,133 @@ impl Win {
                 self.writer.write(words);
             }
         }
-        self.bubble.show(self.app.shown().as_ref());
+        let visible = self.page.as_ref().is_some_and(window::Window::visible);
+        let shown = self.app.shown().filter(|_| !(ours && visible));
+        self.bubble.show(shown.as_ref());
         self.icon.look(self.app.hears(), self.app.settings.on);
+        self.show();
         if !self.app.busy() && self.ticks {
             self.ticks = false;
             // SAFETY: our own window and timer.
             unsafe { KillTimer(self.window, FRAME) };
         }
+    }
+
+    /// Tell the page what is new.
+    fn show(&mut self) {
+        let news = self.app.news();
+        if let Some(page) = &mut self.page {
+            for one in news {
+                page.tell(&one);
+            }
+            page.live(page::live(&self.app));
+        }
+    }
+
+    /// Show the choices as they are now.
+    fn refresh(&mut self) {
+        self.icon.look(self.app.hears(), self.app.settings.on);
+        if let Some(page) = &self.page {
+            page.look(&self.app.settings.look);
+            let choices = page::choices(&self.app, &around());
+            page.tell(&serde_json::json!({ "choices": choices }));
+        }
+    }
+}
+
+fn around() -> Around {
+    Around {
+        name: "windows",
+        shortcuts: SHORTCUTS.to_vec(),
+        starts: menu::starts_with_computer(),
+        missing: None,
+    }
+}
+
+/// Bolo's own window, made when there is none yet. Not while anything is
+/// held: Windows calls us again in here.
+fn open() {
+    let Some((there, look)) = with(|win| {
+        let there = win.page.as_ref().map(window::Window::itself);
+        (there, win.app.settings.look.clone())
+    }) else {
+        return;
+    };
+    let window = there.or_else(|| {
+        thread_local! {
+            static MAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if MAKING.replace(true) {
+            return None;
+        }
+        let page = window::Window::new(&look, data("LOCALAPPDATA").join("web"));
+        MAKING.set(false);
+        let page = page?;
+        let window = page.itself();
+        with(|win| win.page = Some(page));
+        // The page may have asked before it was kept.
+        asked(r#"{"do":"ready"}"#);
+        Some(window)
+    });
+    if let Some(window) = window {
+        window::show(window);
+        with(Win::refresh);
+    }
+}
+
+/// The window was closed. If the user spoke into it, what was said is still
+/// written.
+fn closed() {
+    with(|win| {
+        if win.app.by_hand() {
+            win.app.ask(Ask::End, win.now());
+        }
+    });
+}
+
+/// The user did something on the page.
+fn asked(text: &str) {
+    let Ok(ask) = serde_json::from_str::<Ask>(text) else {
+        return;
+    };
+    let ready = matches!(ask, Ask::Ready);
+    let chosen = matches!(
+        ask,
+        Ask::Language { .. }
+            | Ask::On
+            | Ask::Shortcut { .. }
+            | Ask::Microphone { .. }
+            | Ask::Look { .. }
+    );
+    let left = with(|win| {
+        let left = win.app.ask(ask, win.now());
+        if ready && let Some(page) = &mut win.page {
+            // All of it is new to the page.
+            win.app.news();
+            page.begin(page::all(&win.app, &around()));
+        }
+        if chosen {
+            win.refresh();
+        }
+        win.wake();
+        win.show();
+        (left, win.window)
+    });
+    let Some((left, window)) = left else {
+        return;
+    };
+    match left {
+        // Windows moves the window by its own title.
+        None | Some(System::Drag | System::Allow) => {}
+        Some(System::Copy { text }) => menu::copy(window, &text),
+        Some(System::Start) => {
+            menu::start_with_computer(!menu::starts_with_computer());
+            with(Win::refresh);
+        }
+        // SAFETY: our own window.
+        Some(System::Quit) => unsafe {
+            DestroyWindow(window);
+        },
     }
 }
 
@@ -237,10 +314,9 @@ unsafe extern "system" fn message(window: HWND, kind: u32, w: WPARAM, l: LPARAM)
         WM_TIMER if w == FRAME => {
             with(Win::frame);
         }
-        ICON if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU) => {
-            menu::open(window);
-        }
-        OPEN => menu::open(window),
+        ICON if l as u32 == WM_LBUTTONUP => open(),
+        ICON if matches!(l as u32, WM_RBUTTONUP | WM_CONTEXTMENU) => menu::open(window),
+        OPEN => open(),
         WM_CLOSE => {
             // SAFETY: our own window.
             unsafe { DestroyWindow(window) };
@@ -266,7 +342,7 @@ pub fn run() {
     let window = unsafe {
         CreateMutexW(null(), 0, wide("Local\\Bolo").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            // It runs, but its icon may be hidden: show its menu.
+            // It runs already: show its window.
             let window = FindWindowW(wide("BoloWindow").as_ptr(), null());
             AllowSetForegroundWindow(ASFW_ANY);
             PostMessageW(window, OPEN, 0, 0);
@@ -300,9 +376,8 @@ pub fn run() {
     if window.is_null() {
         return;
     }
-    let (jobs, now) = worker::start(places());
     let mut win = Win {
-        app: App::new(Settings::read(&settings_file()), jobs, now),
+        app: App::new(places()),
         start: Instant::now(),
         window,
         ticks: false,
@@ -310,20 +385,31 @@ pub fn run() {
         front: None,
         writer: write::Writer::new(),
         icon: menu::Icon::new(window),
+        page: None,
     };
+    win.app.bring();
     if !win.app.settings.known && menu::installed() {
         menu::start_with_computer(true);
         win.app.settings.known = true;
-        win.save();
+        win.app.save();
+    }
+    // One from before opened the window each time the computer started.
+    if menu::installed() && menu::starts_with_computer() {
+        menu::start_with_computer(true);
     }
     win.icon.add();
     let name = shortcut_name(&win.app.settings.shortcut);
-    if keys::watch(window) {
-        win.note(&format!("Bolo is ready. Hold {name} and speak."));
-    } else {
+    let quiet = std::env::args().any(|word| word == "--quiet");
+    if !keys::watch(window) {
         win.note("I cannot see the shortcut. Start Bolo again.");
+    } else if quiet {
+        win.note(&format!("Bolo is ready. Hold {name} and speak."));
     }
+    win.wake();
     WIN.with(|all| *all.borrow_mut() = Some(win));
+    if !quiet {
+        open();
+    }
     // SAFETY: the message is owned and lives through each call.
     unsafe {
         let mut message: MSG = std::mem::zeroed();

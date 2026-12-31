@@ -42,9 +42,9 @@ const BARS_WIDE: i32 = 34;
 const ONLY_BARS: i32 = 21;
 
 /// Windows writes colours as blue, green, red.
-const BLACK: u32 = 0x0015_1312;
+const BLACK: u32 = 0x000A_0A0A;
 const WHITE: u32 = 0x00FF_FFFF;
-const GREEN: u32 = 0x0099_D433;
+const BARS_COLOR: u32 = 0x00FA_FAFA;
 
 /// What is painted when Windows asks.
 struct Paint {
@@ -116,7 +116,7 @@ fn draw(window: HWND, paint: Option<&Paint>) {
                         right: x + px(3.0),
                         bottom: top + high,
                     };
-                    fill(&bar, GREEN);
+                    fill(&bar, BARS_COLOR);
                 }
                 left += px(BARS_WIDE as f32);
             }

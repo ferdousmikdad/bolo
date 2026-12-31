@@ -10,8 +10,7 @@ mod write;
 
 use std::{
     cell::RefCell,
-    ffi::{CStr, CString, c_char, c_int, c_void},
-    path::{Path, PathBuf},
+    path::PathBuf,
     ptr::NonNull,
     time::{Duration, Instant},
 };
@@ -30,15 +29,14 @@ use objc2_core_graphics::{CGEventFlags, CGEventSource, CGEventSourceStateID};
 use objc2_foundation::{NSBundle, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
 use crate::{
-    app::App,
-    settings::Settings,
-    worker::{self, Places},
+    app::{App, Places},
+    page::{self, Around, Ask, System},
 };
 
 pub const NO_SOUND: &str = "I hear nothing. Allow Bolo in System Settings, Microphone.";
 const CONTROL: &str = "Allow Bolo in System Settings, Accessibility.";
 const PASSWORD: &str = "A password is being typed, so I do not listen.";
-const MOVED: &str = "You changed the window. Use Copy last words in the menu.";
+const MOVED: &str = "You changed the window. The words are in Bolo's window.";
 const FRAME: f64 = 0.03;
 
 /// The shortcuts: name in the settings, and for the user.
@@ -48,64 +46,9 @@ pub const SHORTCUTS: [(&str, &str); 3] = [
     ("fn", "Fn (Globe)"),
 ];
 
-unsafe extern "C" {
-    fn dlopen(path: *const c_char, how: c_int) -> *mut c_void;
-    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
-}
-
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
-}
-
-pub struct Library(*mut c_void);
-
-impl Library {
-    pub fn load(folder: &Path) -> Result<Self, String> {
-        const NOW_AND_LOCAL: c_int = 2 | 4;
-        // It looks for this one beside itself only when it is loaded already.
-        for name in ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"] {
-            let path = folder.join(name).to_string_lossy().into_owned();
-            let path = CString::new(path).map_err(|_| "Bad folder name.")?;
-            // SAFETY: a whole path that ends in zero.
-            let library = unsafe { dlopen(path.as_ptr(), NOW_AND_LOCAL) };
-            if library.is_null() {
-                return Err("A part of Bolo is missing. Install it again.".into());
-            }
-            if name.contains("sherpa") {
-                return Ok(Self(library));
-            }
-        }
-        unreachable!("the list above has it")
-    }
-
-    pub fn find(&self, name: &CStr) -> Result<*const c_void, String> {
-        // SAFETY: loaded above and never unloaded.
-        let found = unsafe { dlsym(self.0, name.as_ptr()) };
-        if found.is_null() {
-            return Err("A part of Bolo is of another version. Install it again.".into());
-        }
-        Ok(found)
-    }
-}
-
-/// Inside the app; while building, in `vendor`.
-pub fn places() -> Places {
-    let inside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.to_owned()))
-        .filter(|contents| contents.join("Resources/model").is_dir());
-    if let Some(contents) = inside {
-        return Places {
-            libraries: contents.join("Frameworks"),
-            model: contents.join("Resources/model"),
-        };
-    }
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
-    Places {
-        libraries: here.join("mac"),
-        model: here.join("model"),
-    }
 }
 
 fn home() -> PathBuf {
@@ -114,8 +57,17 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn settings_file() -> PathBuf {
-    home().join("Library/Application Support/Bolo/settings.txt")
+/// All in one folder of the user's own.
+pub fn places() -> Places {
+    let folder = home().join("Library/Application Support/Bolo");
+    // To try things without touching the user's own.
+    #[cfg(debug_assertions)]
+    let folder = std::env::var_os("BOLO_FOLDER").map_or(folder, PathBuf::from);
+    Places {
+        settings: folder.join("settings.txt"),
+        words: folder.join("words.json"),
+        languages: folder.join("languages"),
+    }
 }
 
 /// All that lives on the first thread.
@@ -125,9 +77,12 @@ struct Mac {
     /// Runs only while something happens.
     timer: Option<Retained<NSTimer>>,
     monitor: Option<Retained<AnyObject>>,
+    /// The same for keys pressed in Bolo's own window.
+    _own: Option<Retained<AnyObject>>,
     bubble: bubble::Bubble,
     menu: menu::Menu,
-    window: window::Window,
+    /// Made when it is first opened.
+    window: Option<window::Window>,
     writer: write::Writer,
     /// The program that the words go to, from the first word on.
     front: Option<i32>,
@@ -146,10 +101,6 @@ fn with<T>(what: impl FnOnce(&mut Mac) -> T) -> Option<T> {
 impl Mac {
     fn now(&self) -> Duration {
         self.start.elapsed()
-    }
-
-    fn save(&self) {
-        self.app.settings.save(&settings_file());
     }
 
     fn note(&mut self, words: &str) {
@@ -172,13 +123,17 @@ impl Mac {
         self.app
             .keys(shortcut_down(&self.app.settings.shortcut), now);
         let heard = self.app.hears();
-        let words = self.app.tick(now, ready);
+        let front = front();
+        // Then the words are for Bolo's own window.
+        let ours = self.app.by_hand() || front == Some(std::process::id() as i32);
+        let words = self.app.tick(now, || ready(ours));
         if self.app.hears() && !heard {
-            self.front = None;
+            self.front = front;
         }
-        if let Some(words) = words {
-            let here = front();
-            let why = if *self.front.get_or_insert(here.unwrap_or(0)) != here.unwrap_or(0) {
+        if let Some(words) = words
+            && !ours
+        {
+            let why = if self.front != front {
                 Some(MOVED)
             } else if secret() {
                 Some(PASSWORD)
@@ -192,8 +147,10 @@ impl Mac {
                 self.writer.write(words);
             }
         }
-        self.bubble.show(self.app.shown().as_ref());
+        let shown = self.app.shown().filter(|_| !(ours && self.visible()));
+        self.bubble.show(shown.as_ref());
         self.menu.hears(self.app.hears());
+        self.show();
         if !self.app.busy()
             && let Some(timer) = self.timer.take()
         {
@@ -201,35 +158,150 @@ impl Mac {
         }
     }
 
+    fn visible(&self) -> bool {
+        self.window.as_ref().is_some_and(window::Window::visible)
+    }
+
+    /// Tell the page what is new.
+    fn show(&mut self) {
+        let news = self.app.news();
+        if let Some(window) = &mut self.window {
+            for one in news {
+                window.tell(&one);
+            }
+            window.live(page::live(&self.app));
+        }
+    }
+
+    fn open(&mut self, mtm: MainThreadMarker) {
+        let window = self.window.get_or_insert_with(|| {
+            let window = window::Window::new(mtm);
+            window.look(&self.app.settings.look);
+            window
+        });
+        window.open();
+        self.refresh();
+    }
+
+    /// Show the choices as they are now.
+    fn refresh(&self) {
+        self.menu.look(self.app.settings.on);
+        if let Some(window) = &self.window {
+            window.look(&self.app.settings.look);
+            let choices = page::choices(&self.app, &around());
+            window.tell(&serde_json::json!({ "choices": choices }));
+        }
+    }
+
+    fn keys_changed(&mut self, kind: NSEventType) {
+        // Which key it was is not asked.
+        if kind == NSEventType::KeyDown {
+            self.app.other_key();
+        } else if self.timer.is_none() {
+            let down = shortcut_down(&self.app.settings.shortcut);
+            self.app.keys(down, self.now());
+        }
+        self.wake();
+    }
+
     /// The keys can be seen as soon as Accessibility is allowed.
     fn watch(&mut self) -> bool {
         if self.monitor.is_none() && write::allowed() {
-            let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown;
             let block = RcBlock::new(|event: NonNull<NSEvent>| {
                 // SAFETY: macOS gives a live event.
                 let event = unsafe { event.as_ref() };
                 // What Bolo writes comes by here too.
-                if write::is_ours(event) {
-                    return;
+                if !write::is_ours(event) {
+                    with(|mac| mac.keys_changed(event.r#type()));
                 }
-                let kind = event.r#type();
-                with(|mac| {
-                    // Which key it was is not asked.
-                    if kind == NSEventType::KeyDown {
-                        mac.app.other_key();
-                    } else {
-                        let now = mac.now();
-                        let down = shortcut_down(&mac.app.settings.shortcut);
-                        if mac.timer.is_none() {
-                            mac.app.keys(down, now);
-                        }
-                    }
-                    mac.wake();
-                });
             });
-            self.monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &block);
+            self.monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(KEYS, &block);
         }
         self.monitor.is_some()
+    }
+}
+
+const KEYS: NSEventMask = NSEventMask(NSEventMask::FlagsChanged.0 | NSEventMask::KeyDown.0);
+
+/// The shortcut also works in Bolo's own window, with no permission.
+fn watch_own() -> Option<Retained<AnyObject>> {
+    let block = RcBlock::new(|event: NonNull<NSEvent>| {
+        // SAFETY: macOS gives a live event.
+        let kind = unsafe { event.as_ref() }.r#type();
+        with(|mac| mac.keys_changed(kind));
+        event.as_ptr()
+    });
+    // SAFETY: each event is given back as it came.
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(KEYS, &block) }
+}
+
+fn around() -> Around {
+    Around {
+        name: "mac",
+        shortcuts: SHORTCUTS.to_vec(),
+        starts: menu::starts_with_computer(),
+        missing: menu::missing().map(|(what, _)| what),
+    }
+}
+
+/// The window was closed. If the user spoke into it, what was said is still
+/// written.
+fn closed() {
+    with(|mac| {
+        if mac.app.by_hand() {
+            mac.app.ask(Ask::End, mac.now());
+        }
+    });
+}
+
+/// The user did something on the page.
+fn asked(text: &str) {
+    let Ok(ask) = serde_json::from_str::<Ask>(text) else {
+        return;
+    };
+    let ready = matches!(ask, Ask::Ready);
+    let chosen = matches!(
+        ask,
+        Ask::Language { .. }
+            | Ask::On
+            | Ask::Shortcut { .. }
+            | Ask::Microphone { .. }
+            | Ask::Look { .. }
+    );
+    let left = with(|mac| {
+        let left = mac.app.ask(ask, mac.now());
+        if ready && let Some(window) = &mut mac.window {
+            // All of it is new to the page.
+            mac.app.news();
+            window.begin(page::all(&mac.app, &around()));
+        }
+        if chosen {
+            mac.refresh();
+        }
+        mac.wake();
+        mac.show();
+        left
+    });
+    // Outside, as macOS may call us again in these.
+    match left.flatten() {
+        None => {}
+        Some(System::Copy { text }) => menu::copy(&text),
+        Some(System::Start) => {
+            menu::start_with_computer(!menu::starts_with_computer());
+            with(|mac| mac.refresh());
+        }
+        Some(System::Allow) => menu::allow_next(),
+        Some(System::Drag) => {
+            let window = with(|mac| mac.window.as_ref().map(window::Window::itself));
+            if let Some(window) = window.flatten() {
+                window::drag(&window);
+            }
+        }
+        Some(System::Quit) => {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+        }
     }
 }
 
@@ -275,12 +347,12 @@ fn secret() -> bool {
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
-/// Why it may not hear now.
-fn ready() -> Result<(), String> {
-    if !write::allowed() {
+/// Why it may not hear now. `ours`: the words stay in Bolo's window.
+fn ready(ours: bool) -> Result<(), String> {
+    if !ours && !write::allowed() {
         return Err(CONTROL.into());
     }
-    if secret() {
+    if !ours && secret() {
         return Err(PASSWORD.into());
     }
     if menu::microphone_refused() {
@@ -325,7 +397,7 @@ pub fn run() {
     let mtm = MainThreadMarker::new().expect("main runs on the first thread");
     end_others();
     let application = NSApplication::sharedApplication(mtm);
-    // No icon in the Dock.
+    // No icon in the Dock until its window is opened.
     application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let start = launch::Start::new(mtm);
     application.setDelegate(Some(ProtocolObject::from_ref(&*start)));
@@ -335,19 +407,18 @@ pub fn run() {
 /// Only once macOS is done with starting us: an icon made before that is
 /// never shown.
 fn launched(mtm: MainThreadMarker) {
-    let settings = Settings::read(&settings_file());
-    let first = !settings.known;
-    let (jobs, now) = worker::start(places());
-    let menu = menu::Menu::new(mtm);
-    let window = window::Window::new(mtm, menu.target());
+    let app = App::new(places());
+    let first = !app.settings.known;
+    app.bring();
     let mut mac = Mac {
-        app: App::new(settings, jobs, now),
+        app,
         start: Instant::now(),
         timer: None,
         monitor: None,
+        _own: watch_own(),
         bubble: bubble::Bubble::new(mtm),
-        menu,
-        window,
+        menu: menu::Menu::new(mtm),
+        window: None,
         writer: write::Writer::new(),
         front: None,
     };
@@ -357,7 +428,7 @@ fn launched(mtm: MainThreadMarker) {
     }
     if first && menu::installed() {
         mac.app.settings.known = true;
-        mac.save();
+        mac.app.save();
     }
     mac.menu.look(mac.app.settings.on);
     menu::ask_microphone();
@@ -367,12 +438,15 @@ fn launched(mtm: MainThreadMarker) {
         write::ask();
     }
     if !quiet {
-        mac.window.open(&mac.app);
+        mac.open(mtm);
     } else if seen {
         hello(&mut mac);
     } else {
         mac.note(CONTROL);
     }
+    mac.wake();
+    #[cfg(debug_assertions)]
+    try_out::pictures();
     MAC.with(|all| *all.borrow_mut() = Some(mac));
     if !seen {
         wait_for_permission();
@@ -380,43 +454,13 @@ fn launched(mtm: MainThreadMarker) {
 }
 
 /// The user opened Bolo while it runs.
-fn opened_again() {
-    with(|mac| mac.window.open(&mac.app));
+fn opened_again(mtm: MainThreadMarker) {
+    with(|mac| mac.open(mtm));
 }
 
 fn hello(mac: &mut Mac) {
     let keys = shortcut_name(&mac.app.settings.shortcut);
     mac.note(&format!("Bolo is ready. Hold {keys} and speak."));
-}
-
-/// Pictures of the bubble in this folder, without showing it.
-#[cfg(debug_assertions)]
-pub fn pictures(folder: &Path) {
-    let mtm = MainThreadMarker::new().expect("main runs on the first thread");
-    NSApplication::sharedApplication(mtm);
-    let mut bubble = bubble::Bubble::new(mtm);
-    let notes = [
-        ("speak", "Speak…", Some(0.1)),
-        ("words", "", Some(0.9)),
-        (
-            "note",
-            "Bolo is ready. Hold Control + Option and speak.",
-            None,
-        ),
-    ];
-    for (name, words, level) in notes {
-        let words = words.into();
-        bubble.draw(&crate::app::Shown { words, level });
-        let _ = std::fs::write(folder.join(format!("{name}.png")), bubble.picture());
-    }
-    let menu = menu::Menu::new(mtm);
-    let window = window::Window::new(mtm, menu.target());
-    let (jobs, now) = worker::start(places());
-    window.fill(&App::new(Settings::default(), jobs, now));
-    let _ = std::fs::write(
-        folder.join("window.png"),
-        bubble::picture_of(&window.view()),
-    );
 }
 
 pub fn shortcut_name(name: &str) -> &'static str {
@@ -433,7 +477,7 @@ fn wait_for_permission() {
             let seen = mac.watch();
             if seen {
                 hello(mac);
-                mac.window.refresh(&mac.app);
+                mac.refresh();
             }
             seen
         });

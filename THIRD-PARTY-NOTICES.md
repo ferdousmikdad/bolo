@@ -1,20 +1,54 @@
 # What Bolo uses from others
 
-- **Voice model:** vosk-model-small-streaming-bn by Alpha Cephei (https://huggingface.co/alphacep/vosk-model-small-streaming-bn), in the copy for sherpa-onnx by csukuangfj2 (https://huggingface.co/csukuangfj2/sherpa-onnx-streaming-zipformer-bn-vosk-2026-02-09). Apache-2.0. Not changed.
-- **Test recordings** `tests/sound/0.wav` and `1.wav`: from that same copy of the model. Apache-2.0. Not changed.
-- **sherpa-onnx 2.0.4** (https://github.com/k2-fsa/sherpa-onnx), built without speech output. Apache-2.0. Not changed.
-- **ONNX Runtime** by Microsoft (https://github.com/microsoft/onnxruntime). MIT. Not changed.
-- **Rust libraries:** cpal (Apache-2.0); objc2 and its frameworks, block2, windows, windows-sys (MIT or Apache-2.0), and what they need. `cargo tree` lists them all.
+- **Speech engine:** tinyasr (https://github.com/dkaraush/tinyasr), in the folder `tinyasr/`. Apache-2.0. Its source is not changed; one line that names its readme was taken out of its `Cargo.toml`.
+- **Speech models**, which Bolo downloads and does not contain: TinyASR (https://huggingface.co/TelegramMessenger/TinyASR). Apache-2.0. Not changed. Its authors trained them mainly on YODAS v3 by ESPnet (https://huggingface.co/datasets/espnet/yodas3, CC BY 3.0), and the Uzbek model together with kotib.ai.
+- **Language detection:** tinylid, downloaded from the same place, made from the encoder of Whisper tiny by OpenAI (https://github.com/openai/whisper, MIT).
+- **Speech or quiet:** Silero VAD (https://github.com/snakers4/silero-vad), downloaded from the same place. MIT.
+- **WebView2 loader** by Microsoft (https://www.nuget.org/packages/Microsoft.Web.WebView2), only in Bolo for Windows. BSD license, below.
+- **Test recordings:** `tests/sound/0.wav` and `1.wav` from a copy of vosk-model-small-streaming-bn for sherpa-onnx (https://huggingface.co/csukuangfj2/sherpa-onnx-streaming-zipformer-bn-vosk-2026-02-09), Apache-2.0; `2.wav` is from John F. Kennedy's inaugural address of 1961, in the public domain, as found in whisper.cpp. Not changed.
+- **Rust libraries:** cpal (Apache-2.0); objc2 and its frameworks, block2, flate2, raw-window-handle, serde, serde_json, sha2, windows, windows-sys, wry (MIT or Apache-2.0), and what they need. `cargo tree` lists them all.
 
-## MIT License (ONNX Runtime)
+## MIT License (Silero VAD, Whisper)
 
-Copyright (c) Microsoft Corporation
+Silero VAD: Copyright (c) 2020-present Silero Team
+
+Whisper: Copyright (c) 2022 OpenAI
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## BSD License (WebView2 loader)
+
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors 
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Apache License 2.0
 
