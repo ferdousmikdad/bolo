@@ -1,6 +1,7 @@
 # What Bolo uses from others
 
-- **Voice model:** vosk-model-small-streaming-bn by Alpha Cephei (https://huggingface.co/alphacep/vosk-model-small-streaming-bn), in the form of sherpa-onnx. Apache-2.0. Not changed.
+- **Voice model:** vosk-model-small-streaming-bn by Alpha Cephei (https://huggingface.co/alphacep/vosk-model-small-streaming-bn), in the copy for sherpa-onnx by csukuangfj2 (https://huggingface.co/csukuangfj2/sherpa-onnx-streaming-zipformer-bn-vosk-2026-02-09). Apache-2.0. Not changed.
+- **Test recordings** `tests/sound/0.wav` and `1.wav`: from that same copy of the model. Apache-2.0. Not changed.
 - **sherpa-onnx 2.0.4** (https://github.com/k2-fsa/sherpa-onnx), built without speech output. Apache-2.0. Not changed.
 - **ONNX Runtime** by Microsoft (https://github.com/microsoft/onnxruntime). MIT. Not changed.
 - **Rust libraries:** cpal (Apache-2.0); objc2 and its frameworks, block2, windows, windows-sys (MIT or Apache-2.0), and what they need. `cargo tree` lists them all.
@@ -205,7 +206,7 @@ APPENDIX: How to apply the Apache License to your work.
       same "printed page" as the copyright notice for easier
       identification within third-party archives.
 
-Copyright 2026 Xeven7
+Copyright [yyyy] [name of copyright owner]
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
